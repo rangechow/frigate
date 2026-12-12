@@ -42,14 +42,15 @@ func run() error {
 		pg, err := frigate.OpenPostgres(start, dsn)
 		cancel()
 		if err != nil {
-			return err
+			// Driver parse errors may quote the full connection string.
+			return errors.New("PostgreSQL initialization failed: check FRIGATE_DATABASE_URL, connectivity and schema permissions")
 		}
 		defer pg.Close()
 		acquire, cancel := context.WithTimeout(ctx, 10*time.Second)
 		unlock, err := pg.LockScheduler(acquire)
 		cancel()
 		if err != nil {
-			return err
+			return errors.New("could not acquire PostgreSQL scheduler lock: check connectivity and stop other Frigate schedulers for this database")
 		}
 		defer unlock()
 		store = pg

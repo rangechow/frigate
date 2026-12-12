@@ -2,7 +2,7 @@
 
 Frigate 是一个可自托管的 AI 智能体协作工作台。你可以在浏览器里把调研、文档编写或代码测试交给单个 Agent，也可以组建团队，由队长分派任务、汇总结果，再交给你验收。
 
-[部署指南](docs/dsh-settings.md) · [当前版本](VERSION) · [变更日志](CHANGELOG.md) · [MIT 许可证](LICENSE)
+[安装指南](docs/installation.md) · [部署配置](docs/dsh-settings.md) · [当前版本](VERSION) · [变更日志](CHANGELOG.md) · [MIT 许可证](LICENSE)
 
 | 入口 | 可以做什么 |
 | --- | --- |
@@ -10,6 +10,24 @@ Frigate 是一个可自托管的 AI 智能体协作工作台。你可以在浏�
 | **Teams** | 指定队长和成员职责，查看团队进度，也可以用 [Webhook](docs/team-webhook.md) 接收业务数据并自动派发工作。 |
 | **Works** | 立即派发或[定时安排工作](docs/work-schedules.md)，在列表或看板中跟进，补充要求、回答提问、查看日志和验收交付物。 |
 | **Settings** | 管理模型凭据和工作区，检查运行环境，核对执行结果。 |
+
+## 从源码安装
+
+在 macOS 或 Linux 上准备 Go 1.22+、Node.js 24.9+ 和 npm。在仓库根目录执行以下命令，可将路径改成任意有写权限的独立空目录。
+
+```sh
+./scripts/install.sh --prefix "$HOME/apps/frigate"
+```
+
+安装器构建当前工作树，使用临时内存存储检查工作台和 DSH Runtime。安装和自检都无需数据库或模型密钥。安装完成后可移走源码，保留安装时使用的 Node.js。
+
+通过进程环境或 `$HOME/apps/frigate/etc/frigate.env` 设置专用数据库连接 `FRIGATE_DATABASE_URL` 和独立管理员密码 `FRIGATE_ADMIN_PASSWORD`，再从任意目录启动。
+
+```sh
+"$HOME/apps/frigate/bin/frigate" start
+```
+
+打开[本机工作台](http://127.0.0.1:8080)，按 Ctrl+C 停止。默认只开放调试。配置工作目录、检查安装或停服升级见[安装指南](docs/installation.md)。仅想体验工作台时可直接运行下面的演示。
 
 ## 🚀 本机演示
 
@@ -123,12 +141,12 @@ node scripts/verify-webhook.mjs
 
 - **Webhook 负载验收**会启动本机测试进程，使用测试执行器在 60 秒内接收 6,000 条请求，核对 5,700 条过滤记录和 300 条独立 Work。默认使用内存，设置 `FRIGATE_TEST_DATABASE_URL` 时会向该库写入数据，请使用独立的可丢弃空库。
 - **PostgreSQL 测试**会写入数据。要启用这些测试，运行 `go test` 前将 `FRIGATE_TEST_DATABASE_URL` 指向可丢弃的空库。
+- **安装测试**运行 `node --test scripts/installation/*.test.mjs`。运行 `node scripts/verify-installation.mjs` 会在临时源码副本构建两次，验证安装、脱离源码自检和升级。设置 `FRIGATE_TEST_DATABASE_URL` 时会向该库写入数据，额外验证停服升级和重启，请单独提供可丢弃的空库。
 - **定时任务验收**运行 `FRIGATE_SCHEDULE_LOAD=1 go test -run '^TestScheduleLoad$' -count=1 -v ./internal/frigate`，测量 100 个计划同时到期的入队延迟。默认使用内存，若指定 `FRIGATE_TEST_DATABASE_URL` 请单独准备一个可丢弃的空库。已构建前后端后，可用 `node scripts/schedule-smoke.cjs` 验证三种场景。需要 Playwright 和 Chromium，可用 `PLAYWRIGHT` 指向 Playwright 模块，`CHROME` 指向浏览器可执行文件。
 - **macOS** 上若遇到 `LC_UUID` 错误，在 `go run`、`go test` 或 `go build` 后添加 `-ldflags=-linkmode=external`。若本机构建的服务签名无效，执行 `codesign --force --sign - bin/frigate` 后重试。
 
 ## 📚 项目文档
 
-- [从源码安装到独立目录（需求评审稿，尚未实现）](docs/installation.md)
 - [Runtime 安装与资源映射](runtime/README.md) · [本地与部署验收](docs/dsh-acceptance.md)
 - [产品需求](docs/prd.md) · [技术设计](docs/technical-design.md) · [DSH 集成设计](docs/dsh-integration.md) · [实施计划](docs/implementation-plan.md)
 - [版本与变更日志维护约定](AGENTS.md)
