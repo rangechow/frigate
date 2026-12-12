@@ -1,0 +1,284 @@
+"use client";
+import { RunRow } from "./run";
+import {
+  Archive, BookOpen, Brain, CircleCheck, CloudUpload, Cpu,
+  Maximize2, MessagesSquare, Monitor, Pencil, Play, Plug, Plus, Save, Send, Sparkles, Tag,
+} from "lucide-react";
+import { ArchiveFilter, Back, FilterSelect, SearchBox } from "./components";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Agent, api, date, Debug, Draft, emptySpec, query, Resource, ResourceBinding, Run, Spec, Team, useData, useOperator, usePage, Version } from "./data";
+import { Avatar, Badge, Banner, Empty, Field, Go, Header, Section, Spin, useSave } from "./components";
+
+import {available, BindingSelect, EnvironmentSelect, ResourceGuidance, ResourceSelect} from "./resources";
+
+const release:Record<string,string>={unpublished:"未发布",published:"已发布",has_draft:"有未发布修改",archived:"已归档"};
+const moduleLabels={skills:"Skills",mcp:"MCP 服务",knowledge:"知识来源"} as const;
+
+export function Agents({id,mode,go}:{id?:string;mode?:string;go:Go}){
+  const [search,setSearch]=useState("");
+  const [showArchived,setShowArchived]=useState(false);
+  const [filter,setFilter]=useState("");
+  const list=usePage<Agent>("/agents?"+query({q:search,archived:showArchived?"true":undefined,status:filter}));
+  const agent=useData<Agent>(`/agents/${id}`,!!id&&id!=="new");
+  if(id==="new")return <AgentEditor key="new" go={go}/>;
+  if(id&&mode==="edit")return <AgentEditor key={id} id={id} go={go}/>;
+  if(id){
+    if(agent.isPending)return <Spin/>;
+    if(!agent.data)return <Banner text={agent.error?.message}/>;
+    return <AgentDetail key={id} agent={agent.data} go={go}/>;
+  }
+  return <>
+    <Header title="Agents" count={list.data?.length}><button className="primary" onClick={()=>go("agents/new")}><Plus size={16}/>新建 Agent</button></Header>
+    <div className="toolbar"><SearchBox label="搜索 Agent" value={search} onChange={setSearch}/>
+      <FilterSelect label="发布状态" value={filter} icon={CircleCheck} onChange={v=>{setFilter(v);if(v==="archived")setShowArchived(true);}}>
+        <option value="">全部发布状态</option>{Object.entries(release).map(([key,text])=><option value={key} key={key}>{text}</option>)}
+      </FilterSelect>
+      <ArchiveFilter checked={showArchived} onChange={v=>{setShowArchived(v);if(!v&&filter==="archived")setFilter("");}}/>
+    </div>
+    <Banner text={list.error?.message}/>
+    {list.isPending?<Spin/>:!list.data?.length?<Empty kind="agents" title={search||filter?"没有匹配的 Agent":"暂无 Agent"} detail={search||filter?"请尝试其他搜索词或筛选条件。":"新建 Agent，配置职责和运行环境。"}/>:
+      <div className="cards">{list.data.map(a=><button className="card" key={a.id} onClick={()=>go(`agents/${a.id}`)}>
+        <div className="row-line card-title"><Avatar name={a.identity.name} refUrl={a.identity.avatar_ref}/><h2 className="grow">{a.identity.name}</h2><Badge tone={a.release_status}>{release[a.release_status]}</Badge></div>
+        <p>{a.identity.description||"尚未填写职责"}</p>
+        {!!a.identity.tags?.filter(Boolean).length&&<div className="tags">{a.identity.tags.filter(Boolean).map((t,i)=><Badge key={i}>{t}</Badge>)}</div>}
+        <div className="row-line card-footer"><Tag size={14}/>{a.version_no?`v${a.version_no}`:"草稿"}<span className="grow"/>
+          {!a.archived&&<span className={a.active_runs?"presence busy":"presence"}>{a.active_runs?`${a.active_runs} 项执行`:"空闲"}</span>}
+        </div>
+      </button>)}</div>}
+  </>;
+}
+
+function AgentDetail({agent:a,go}:{agent:Agent;go:Go}){
+  const versions=usePage<Version>(`/agents/${a.id}/versions`);
+  const runs=usePage<Run>(`/agents/${a.id}/runs`);
+  const teams=usePage<Team>("/teams");
+  const selectedTeams=teams.data?.filter(t=>t.members.some(m=>m.agent_id===a.id))??[];
+  const {save,error,pending}=useSave();
+  return <>
+    <Back onClick={()=>go("agents")}>Agents</Back>
+    <Header title={a.identity.name} description={a.identity.description} avatar={<Avatar name={a.identity.name} refUrl={a.identity.avatar_ref}/>}>
+      <Badge tone={a.release_status}>{release[a.release_status]}{a.version_no?` · v${a.version_no}`:""}</Badge>
+      {!a.archived&&<button onClick={()=>go(`agents/${a.id}/edit`)}><Pencil size={15}/>编辑配置</button>}
+      {a.published_version_id&&!a.archived&&<button className="primary" onClick={()=>go(`works/new/agent/${a.id}`)}><Plus size={16}/>派发工作</button>}
+      <button disabled={pending} onClick={()=>void save(`/agents/${a.id}/${a.archived?"restore":"archive"}`,"POST",{expected_revision:a.revision})}><Archive size={14}/>{a.archived?"恢复":"归档"}</button>
+    </Header>
+    <Banner text={error||versions.error?.message||runs.error?.message}/>
+    <div className="split"><div className="stack">
+      <Section title="执行记录" count={runs.data?.length}>{runs.data?.length ? runs.data.map(r=><RunRow run={r} key={r.id}/>):<Empty title="暂无正式执行"/>}</Section>
+      <Section title="发布版本" count={versions.data?.length}>{versions.data?.length ? versions.data.map(v=><details key={v.id}>
+        <summary>v{v.version_no} · {date(v.published_at)}{v.id===a.published_version_id?" · 当前发布":""}</summary>
+        <p className="pre">{v.spec.instructions||"未填写 Prompt"}</p>
+        <div className="row-line"><Badge>{v.spec.model.ref||"默认模型"}</Badge><Badge>{v.spec.execution.target||"默认环境"}</Badge></div>
+        {!a.archived&&<button disabled={pending} onClick={async()=>{
+          try{
+            const d=await api<Draft>(`/agents/${a.id}/draft`);
+            if(d.based_on_version_id===v.id||window.confirm("将此版本复制到当前草稿？")){
+              if(await save(`/agents/${a.id}/draft/from-version`,"POST",{version_id:v.id,expected_revision:d.revision}))go(`agents/${a.id}/edit`);
+            }
+          }catch(e){window.alert((e as Error).message);}
+        }}>复制为草稿</button>}
+      </details>):<Empty title="尚未发布"/>}</Section>
+    </div><aside className="stack">
+      <Section title="能力与状态">
+        <div className="property"><span>当前执行</span><span className={a.active_runs?"presence busy":"presence"}>{a.active_runs?`${a.active_runs} 项执行`:"空闲"}</span></div>
+        {versions.data?.[0]&&<>
+          <div className="property"><span>模型</span><span>{versions.data[0].spec.model.ref||"默认"}</span></div>
+          <div className="property"><span>执行环境</span><span>{versions.data[0].spec.execution.target||"默认"}</span></div>
+          <div className="property"><span>Skills</span><span>{versions.data[0].spec.skills?.length??0}</span></div>
+          <div className="property"><span>MCP 服务</span><span>{versions.data[0].spec.mcp?.length??0}</span></div>
+        </>}
+      </Section>
+      <Section title="所属 Team">{selectedTeams.map(t=><button className="text-button member-link" key={t.id} onClick={()=>go(`teams/${t.id}`)}><Avatar name={t.name} kind="team" refUrl={t.avatar_ref} small/>{t.name}</button>)}{!selectedTeams.length&&<p className="muted">暂无 Team</p>}</Section>
+    </aside></div>
+  </>;
+}
+
+function AgentEditor({id,go}:{id?:string;go:Go}){
+  const data=useData<Draft>(`/agents/${id}/draft`,!!id);
+  const versions=usePage<Version>(`/agents/${id}/versions`,!!id);
+  const resources=usePage<Resource>("/agent-resources");
+  const legacy=useOperator().data?.protocol===1;
+  const models=resources.data?.filter(r=>r.kind==="model")??[];
+  const profiles=resources.data?.filter(r=>r.kind==="profile")??[];
+  const defaultProfile=profiles.find(r=>r.default);
+  const {save,pending,error}=useSave();
+  const [local,setLocal]=useState<Spec|null>(null);
+  const [full,setFull]=useState(false);
+  const [confirm,setConfirm]=useState(false);
+  const original=data.data?.spec;
+  const spec=local??original??emptySpec();
+  const dirty=local!==null&&JSON.stringify(local)!==JSON.stringify(original);
+  const update=(part:Partial<Spec>)=>setLocal({...spec,...part});
+  const published=versions.data?.[0]?.spec;
+  const diffs=(Object.keys(spec) as (keyof Spec)[]).filter(k=>JSON.stringify(spec[k])!==JSON.stringify(published?.[k]));
+  useEffect(()=>{
+    const warn=(e:BeforeUnloadEvent)=>{if(dirty){e.preventDefault();e.returnValue="";}};
+    const navigate=(e:MouseEvent)=>{
+      if(dirty && e.target instanceof Element && e.target.closest('a[href^="#/"]') && !window.confirm("放弃未保存的修改？"))e.preventDefault();
+    };
+    window.addEventListener("beforeunload",warn);
+    document.addEventListener("click",navigate,true);
+    return()=>{window.removeEventListener("beforeunload",warn);document.removeEventListener("click",navigate,true);};
+  },[dirty]);
+  const leave=()=>{if(!dirty||window.confirm("放弃未保存的修改？"))go(id?`agents/${id}`:"agents");};
+  async function saveDraft():Promise<{id:string;revision:number}|undefined>{
+    if(!id){
+      const a=await save<Agent>("/agents","POST",{spec});
+      if(!a)return;
+      return {id:a.id,revision:1};
+    }
+    if(!dirty&&data.data)return {id,revision:data.data.revision};
+    const d=await save<Draft>(`/agents/${id}/draft`,"PUT",{spec,expected_revision:data.data?.revision});
+    if(d){setLocal(null);return {id,revision:d.revision};}
+  }
+  async function commit(publish:boolean){
+    const d=await saveDraft();
+    if(!d)return;
+    if(publish){
+      if(await save<Version>(`/agents/${d.id}/publish`,"POST",{expected_draft_revision:d.revision})){
+        setConfirm(false);go(`agents/${d.id}`);
+      } else if(!id){go(`agents/${d.id}/edit`);}
+    } else if(!id){go(`agents/${d.id}/edit`);}
+  }
+  if(id&&data.isPending)return <Spin/>;
+  if(id&&data.error)return <Banner text={data.error.message}/>;
+  return <>
+    <Back onClick={leave}>{id?"Agent 详情":"Agents"}</Back>
+    <Header title={id?"Agent 开发":"新建 Agent"} description={id?spec.identity.name:"配置职责、能力和测试环境"}>
+      <Badge tone={dirty?"has_draft":"unpublished"}>{dirty?"有未保存修改":id?`草稿 r${data.data?.revision}`:"新草稿"}</Badge>
+      <button disabled={pending||!spec.identity.name.trim()} onClick={()=>void commit(false)}><Save size={15}/>保存草稿</button>
+      <button className="primary" disabled={pending||!spec.identity.name.trim()} onClick={()=>setConfirm(true)}><CloudUpload size={16}/>发布更新</button>
+    </Header>
+    <Banner text={error||resources.error?.message}/>
+    {confirm&&<div className="notice"><b>发布配置</b><p>变更模块：{diffs.join("、")||"无配置变更"}</p><div className="actions"><button onClick={()=>setConfirm(false)}>返回</button><button className="primary" disabled={pending} onClick={()=>void commit(true)}>确认发布</button></div></div>}
+    <div className="editor">
+      <Section title="身份与 Prompt" action={<button onClick={()=>setFull(!full)}><Maximize2 size={14}/>{full?"关闭全屏":"全屏编辑"}</button>}>
+        <Field label="名称"><input value={spec.identity.name} onChange={e=>update({identity:{...spec.identity,name:e.target.value}})}/></Field>
+        <Field label="职责描述"><textarea rows={2} value={spec.identity.description} onChange={e=>update({identity:{...spec.identity,description:e.target.value}})}/></Field>
+        <div className="avatar-input"><Avatar name={spec.identity.name} refUrl={spec.identity.avatar_ref}/>
+        <Field label="头像 URL"><input placeholder="https://" value={spec.identity.avatar_ref??""} onChange={e=>update({identity:{...spec.identity,avatar_ref:e.target.value}})}/></Field></div>
+        <Field label="标签（逗号分隔）"><input placeholder="如 调研,文档" value={spec.identity.tags?.join(",")??""} onChange={e=>update({identity:{...spec.identity,tags:e.target.value.split(",")}})}/></Field>
+        <div className={full?"prompt-full":""}>{full&&<button onClick={()=>setFull(false)}>完成编辑</button>}
+          <Field label="Prompt · Markdown"><textarea placeholder="描述 Agent 的职责、工作方式和交付要求" className="prompt" rows={13} value={spec.instructions} onChange={e=>update({instructions:e.target.value})}/></Field>
+        </div>
+      </Section>
+      <Section title="能力配置" className="capabilities">
+        <details open><summary><Cpu className="cap-icon model" size={16}/>模型设置<span>{spec.model.ref||"默认"}</span></summary>
+          <BindingSelect label="模型" empty="系统默认" resources={models} binding={spec.model} showDefault legacy={legacy} change={model=>update({model})}/>
+          {legacy&&<Options label="模型参数" binding={spec.model} change={model=>update({model})}/>}
+          {resources.data&&!models.some(available)&&<ResourceGuidance kind="models"/>}
+        </details>
+        {Object.entries(moduleLabels).map(([key,label])=>{
+          const k=key as keyof typeof moduleLabels;
+          return <Bindings key={key} legacy={legacy} label={label} values={spec[k]??[]} change={values=>update({[k]:values})} resources={resources.data?.filter(r=>r.kind===k||k==="skills"&&r.kind==="skill")??[]}/>;
+        })}
+        <details open><summary><Monitor className="cap-icon environment" size={16}/>执行环境<span>{spec.execution.target||"默认"}</span></summary>
+          <ResourceSelect label="运行配置（Profile）" empty={defaultProfile?"默认 · "+defaultProfile.name:"系统默认"} legacy={legacy}
+            resources={profiles} value={spec.execution.profile??""} change={profile=>update({execution:{...spec.execution,profile}})}/>
+          <EnvironmentSelect resources={resources.data??[]} legacy={legacy} target={spec.execution.target} directory={spec.execution.directory}
+            change={(target,directory)=>update({execution:{...spec.execution,target,directory}})} empty="系统默认"/>
+          {resources.data&&!resources.data.some(r=>r.kind==="execution"&&available(r))&&<ResourceGuidance kind="environments"/>}
+          <div className="two"><Field label="并发上限"><input type="number" min="1" max="20" value={spec.execution.concurrency??""} placeholder="1" onChange={e=>update({execution:{...spec.execution,concurrency:Number(e.target.value)||undefined}})}/></Field>
+          <Field label="超时（秒）"><input type="number" min="1" value={spec.execution.timeout_seconds??""} placeholder="1800" onChange={e=>update({execution:{...spec.execution,timeout_seconds:Number(e.target.value)||undefined}})}/></Field></div>
+        </details>
+        <details><summary><Brain className="cap-icon memory" size={16}/>长期记忆<span>{spec.memory.ref||"关闭"}</span></summary>
+          <BindingSelect label="记忆来源" empty="关闭" resources={resources.data?.filter(r=>r.kind==="memory")??[]}
+            binding={spec.memory} legacy={legacy} change={memory=>update({memory})}/>
+          {legacy&&<Options label="读写策略" binding={spec.memory} change={memory=>update({memory})}/>}
+        </details>
+      </Section>
+      <DebugPanel key={id??"new"} agentId={id} revision={data.data?.revision} dirty={dirty} saveDraft={saveDraft}/>
+    </div>
+  </>;
+}
+
+function Options({label,binding,change}:{label:string;binding:ResourceBinding;change:(b:ResourceBinding)=>void}){
+  const [local,setLocal]=useState<string>();
+  const [error,setError]=useState("");
+  return <Field label={label+"（JSON 对象）"}><textarea rows={2} value={local??(binding.options?JSON.stringify(binding.options):"")} onChange={e=>{
+    const text=e.target.value;setLocal(text);
+    try{
+      const value=text.trim()?JSON.parse(text):undefined;
+      if(value&&(typeof value!=="object"||Array.isArray(value)))throw new Error();
+      change({...binding,options:value});setError("");
+    }catch{setError("请输入 JSON 对象");}
+  }}/>{error&&<small className="danger">{error}</small>}</Field>;
+}
+function Bindings({label,values,change,resources,legacy}:{legacy:boolean;label:string;values:ResourceBinding[];change:(items:ResourceBinding[])=>void;resources:Resource[]}){
+  const set=(i:number,b:ResourceBinding)=>change(values.map((v,j)=>i===j?b:v));
+  const Icon=label==="Skills"?Sparkles:label==="MCP 服务"?Plug:BookOpen;
+  return <details><summary><Icon className={`cap-icon ${label==="Skills"?"skills":label==="MCP 服务"?"mcp":"knowledge"}`} size={16}/>{label}<span>{values.length} 项</span></summary>
+    {values.map((b,i)=><div className="resource" key={i}>
+      <BindingSelect label="资源引用" empty="选择已授权的资源" legacy={legacy} resources={resources} binding={b} change={value=>set(i,value)}/>
+      {legacy&&<>
+        <Field label="固定版本"><input value={b.version??""} onChange={e=>set(i,{...b,version:e.target.value})}/></Field>
+        <Options label="绑定参数" binding={b} change={v=>set(i,v)}/>
+      </>}
+      <button onClick={()=>change(values.filter((_,j)=>i!==j))}>移除</button>
+    </div>)}
+    {!legacy&&!resources.some(available)?<p className="muted">暂无可用资源，请联系管理员。</p>:
+      <button className="subtle" onClick={()=>change([...values,{ref:""}])}><Plus size={14}/>添加绑定</button>}
+  </details>;
+}
+
+function DebugPanel({agentId,revision,dirty,saveDraft}:{agentId?:string;revision?:number;dirty:boolean;saveDraft:()=>Promise<{id:string;revision:number}|undefined>}){
+  const {save,pending,error}=useSave();
+  const [selected,setSelected]=useState("");
+  const history=usePage<Debug>(`/agents/${agentId}/debug-sessions`,!!agentId);
+  const debug=history.data?.find(d=>d.id===selected)??history.data?.[0];
+  const plan=debug?.plan_snapshot;
+  const [clearing,setClearing]=useState(false);
+  const runs=usePage<Run>(`/debug-sessions/${debug?.id}/runs`,!!debug&&!clearing);
+  const [message,setMessage]=useState("");
+  const log=useRef<HTMLDivElement>(null);
+  const latest=runs.data?.[0];
+  const interaction=latest?.interactions?.find(i=>i.status==="pending")?.id;
+  useLayoutEffect(()=>{
+    const node=log.current;
+    if(node&&!node.matches(":focus-within"))node.scrollTop=node.scrollHeight;
+  },[latest?.id,latest?.status,interaction]);
+  async function newTest(){
+    const draft=await saveDraft();
+    if(!draft)return;
+    const d=await save<Debug>(`/agents/${draft.id}/debug-sessions`,"POST",{expected_draft_revision:draft.revision});
+    if(d)setSelected(d.id);
+  }
+  return <Section title="对话测试" className="debug-panel" action={<button disabled={!agentId||pending} onClick={()=>void newTest()}><Plus size={14}/>新建会话</button>}>
+    <p className="muted debug-note">调试关闭正式记忆和协作写入。启用的工具仍可能修改外部文件或服务。</p>
+    <Banner text={error||history.error?.message||runs.error?.message}/>
+    {!debug&&<div className="debug-empty">
+      <MessagesSquare size={27}/>
+      <strong>{agentId?"开始测试当前草稿":"保存草稿后即可测试"}</strong>
+      {agentId&&<button disabled={pending} onClick={()=>void newTest()}><Play size={14}/>开始测试</button>}
+    </div>}
+    {debug&&<>
+      <div className="row-line"><Badge>草稿 r{debug.draft_revision}</Badge><Badge>{plan?.environment.ref||debug.spec_snapshot.execution.target||"默认环境"}</Badge></div>
+      <div className="debug-summary">
+        <div>模型 · {plan?.runtime.model.id||debug.spec_snapshot.model.ref||"默认"}</div>
+        {plan?.environment.directory&&<div>目录 · {plan.environment.directory}（{plan.environment.access==="write"?"读写":"只读"}）</div>}
+        <div>Skills · {debug.spec_snapshot.skills?.map(r=>r.ref).join("、")||"无"}</div>
+        <div>MCP · {debug.spec_snapshot.mcp?.map(r=>r.ref).join("、")||"无"}</div>
+      </div>
+      {(dirty||debug.draft_revision!==revision)&&<p className="muted">配置已修改。新建会话后使用最新草稿。</p>}
+      {history.data&&history.data.length>1&&<Field label="历史会话"><select value={debug.id} onChange={e=>setSelected(e.target.value)}>{history.data.map(v=><option value={v.id} key={v.id}>草稿 r{v.draft_revision} · {date(v.created_at)}</option>)}</select></Field>}
+      <div className="test-log" ref={log}>{runs.data?.slice().reverse().map(r=><div key={r.id}>
+        {r.debug_message&&<p className="test-input pre">{r.debug_message}</p>}
+        {r.result&&<p className="test-output pre">{r.result}</p>}
+        <RunRow run={r}/>
+      </div>)}</div>
+      <form onSubmit={async e=>{
+        e.preventDefault();
+        if(await save(`/debug-sessions/${debug.id}/messages`,"POST",{content:message}))setMessage("");
+      }}>
+        <Field label="测试消息"><textarea rows={3} value={message} onChange={e=>setMessage(e.target.value)}/></Field>
+        <div className="row-line"><button className="primary" disabled={!message.trim()||pending||debug.closed}><Send size={15}/>发送</button>
+          <button type="button" disabled={pending} onClick={async()=>{if(!window.confirm("清除这个测试会话及其日志？"))return;
+            setClearing(true);
+            try{
+              if(await save(`/debug-sessions/${debug.id}`,"DELETE"))setSelected("");
+            }finally{setClearing(false);}}}>清除</button>
+        </div>
+      </form>
+    </>}
+  </Section>;
+}

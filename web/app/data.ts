@@ -1,0 +1,146 @@
+"use client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+
+export type Identity = { name: string; description: string; avatar_ref?: string; tags?: string[] };
+export type Operator = {
+  id:string; scope:string; admin:boolean; can_manage:boolean; can_approve:boolean; can_resolve:boolean; login_enabled:boolean; protocol?:number;
+};
+export type OptionsSchema = Record<string,{type:"string"|"boolean"|"array"|"string[]";enum?:string[]}>;
+export type ResourceBinding = { ref: string; version?: string; options?: Record<string, unknown> };
+export type Spec = {
+  identity: Identity; instructions: string; model: ResourceBinding; skills?: ResourceBinding[];
+  mcp?: ResourceBinding[]; knowledge?: ResourceBinding[]; memory: ResourceBinding;
+  execution: { profile?: string; target?: string; directory?: string; timeout_seconds?: number; concurrency?: number };
+};
+export type Agent = { id: string; identity: Identity; release_status: string; version_no?: number; active_runs: number; revision: number; archived: boolean; published_version_id?: string };
+export type Draft = { spec: Spec; revision: number; based_on_version_id?: string };
+export type Version = { id: string; spec: Spec; version_no: number; published_at: string };
+export type Member = { agent_id: string; role_description: string };
+export type Team = { id: string; name: string; description: string; instructions: string; avatar_ref?: string; leader_agent_id: string; members: Member[]; archived: boolean; revision: number };
+export type Reference = { kind: string; name: string; content_or_ref: string };
+export type Artifact = Reference & { id: string; created_at: string };
+export type Binding = { id: string; team_snapshot?: Team; versions?: Record<string, string>; version_numbers?: Record<string, number> };
+export type Work = {
+  environment_ref?:string; directory?:string;
+  id: string; identifier: string; title: string; description: string; acceptance_criteria: string; status: Status;
+  priority: string; assignee_type: string; assignee_id: string; parent_work_id?: string; inputs?: Reference[];
+  owner_binding_id?: string; revision: number; archived: boolean; updated_at: string; result_comment_id?: string;
+};
+export type Trigger = {type:string; source?:string; content?:string; comment_id?:string; revision?:number;source_run_id?:string};
+export type Selection = {
+  runtime:{profile:string;model:{ref:string;id:string;provider:string;version?:string};timeout_seconds?:number};
+  environment:{ref:string;directory:string;access:string;kind:string;source:string;revision?:number};
+  resource_versions?:Record<string,string>;
+};
+export type Question = {
+  id:string; question?:string; header?:string; text?:string;prompt?:string; detail?:string;
+  multiSelect?:boolean;intent?:{kind:string;approve?:string;reject?:string;always?:string};
+  options?:{value?:string;label:string;description?:string}[];
+  allowMultiple?:boolean;allow_multiple?:boolean;allowCustom?:boolean;allow_custom?:boolean;
+};
+export type Interaction = {
+  id:string; kind:"approval"|"question"; status:"pending"|"answered"|"expired"|"cancelled";
+  expires_at:string;decided_by?:string;decided_at?:string;
+  payload:{tool_name?:string;call_id?:string;reason?:string;questions?:Question[];arguments?:unknown;target?:string;environment_ref?:string};
+};
+export type RetryPreview = {
+  agent_id:string;version_no?:number;environment_ref?:string;directory?:string;has_snapshot:boolean;
+  operations?:{id:string;type:string;object_id:string}[];warning?:string;
+};
+export type Run = {
+  id: string; status: string; purpose: string; work_id?: string; agent_id: string; version_no?: number; trigger_type: string;
+  retry_of_run_id?: string; error?: string; result?: string; debug_message?: string; cancellation_requested_at?: string;
+  execution_observation?: string; execution_instance?: string; created_at: string; config_snapshot: Spec;
+  principal_id?:string;permission_scope?:string;protocol?:number;launcher_ref?:string;accepted_at?:string;started_at?:string;runtime_message_id?:string;environment_fingerprint?:string;
+  transcript_cleared_at?:string;
+  plan_snapshot?:Selection & {session?:{mode:string;reason?:string};task?:{triggers?:Trigger[]}};
+  actual?:{resumed:boolean;session_id:string;model:string;environment_ref:string;directory:string};
+  interactions?:Interaction[];triggers?:Trigger[];wait_reason?:string;resolved_by?:string;failure_reason?:string;
+};
+export type Comment = { id: string; mentions?: {id:string;type:string}[]; author_type: string; author_id?: string; parent_comment_id?: string; deleted?: boolean; content: string; comment_type: string; created_at: string; revision: number };
+export type Activity = { id: string; type: string; detail: string; created_at: string };
+export type Debug = { id: string; draft_revision: number; spec_snapshot: Spec; closed: boolean; created_at: string; plan_snapshot?:Selection };
+export type Resource = {
+  kind:string; ref:string; version?:string; name:string; status?:string; access?:"read"|"write";
+  default_directory?:string; default?:boolean; options_schema?:OptionsSchema;
+};
+export type TargetScope = {agent_id?:string;agent_name?:string;reason?:string;environment_ref?:string;directory?:string;access?:string;model_ref?:string;environment_source?:string};
+export type Target = TargetScope & {version_no?:number;source?:string;outcome:string;context_ref?:string;members?:TargetScope[]};
+export type Preview = { targets: Target[]; preview_revision: string };
+export type EventLine = { sequence: number; type: string; payload: unknown; created_at: string };
+export type Page<T> = { items: T[]; next_cursor?: string };
+export const states = {
+  backlog:"待整理", todo:"待办", in_progress:"进行中", in_review:"待验收", done:"已完成", blocked:"已阻塞", cancelled:"已取消",
+} as const;
+export type Status = keyof typeof states;
+export const priorities: Record<string, string> = { none:"无优先级", low:"低", medium:"中", high:"高", urgent:"紧急" };
+export const bindingTypes: Record<string,string> = { agent:"Agent", team:"Team" };
+export const live = (r: Run) => ["queued","dispatched","running"].includes(r.status);
+export const date = (s?: string) => s ? new Intl.DateTimeFormat("zh-CN",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}).format(new Date(s)) : "—";
+export const emptySpec = (): Spec => ({identity:{name:"",description:""},instructions:"",model:{ref:""},memory:{ref:""},execution:{}});
+export function query(params: Record<string, string | undefined>) {
+  return new URLSearchParams(Object.entries(params).flatMap(([k,v])=>v ? [[k,v]]:[])).toString();
+}
+export class APIError extends Error {
+  constructor(message:string, readonly status:number, readonly code?:string){super(message);}
+}
+export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const headers: Record<string,string> = {};
+  if (method !== "GET") {
+    headers["Content-Type"]="application/json";
+    headers["Idempotency-Key"]=globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+  }
+  const r=await fetch("/api"+path,{method,headers,cache:"no-store",redirect:"error",body:method==="GET"?undefined:JSON.stringify(body??{})});
+  if (!r.ok) {
+    const data=await r.json().catch(()=>null);
+    const detail=Array.isArray(data?.details) ? `（${data.details.join("、")}）` : "";
+    throw new APIError((data?.message ?? `请求失败 (${r.status})`)+detail,r.status,data?.code);
+  }
+  return r.status===204 ? true as T : r.json() as Promise<T>;
+}
+export function useOperator() {
+  return useQuery({queryKey:["workspace","default","/me"],queryFn:()=>api<Operator>("/me"),
+    retry:false,refetchInterval:60000,refetchOnWindowFocus:"always"});
+}
+export function useData<T>(path: string, enabled = true) {
+  return useQuery({queryKey:["workspace","default",path],queryFn:()=>api<T>(path),enabled,retry:false});
+}
+export function usePage<T>(path: string, enabled = true) {
+  return useQuery({queryKey:["workspace","default",path],enabled,retry:false,queryFn:async()=>{
+    let cursor="";
+    const items:T[]=[];
+    do {
+      const suffix=cursor ? `${path.includes("?")?"&":"?"}cursor=${encodeURIComponent(cursor)}` : "";
+      const value:Page<T>=await api<Page<T>>(path+suffix);
+      items.push(...value.items??[]);
+      cursor=value.next_cursor??"";
+    } while(cursor);
+    return items;
+  }});
+}
+export function useRealtime() {
+  const [connected,setConnected]=useState(false);
+  const client=useQueryClient();
+  useEffect(()=>{
+    let ws:WebSocket|undefined; let timer:ReturnType<typeof setTimeout>|undefined; let disposed=false;
+    let refresh:ReturnType<typeof setTimeout>|undefined;
+    const scheduleRefresh=()=>{
+      if(refresh||disposed)return;
+      refresh=setTimeout(()=>{
+        refresh=undefined;
+        void client.invalidateQueries({queryKey:["workspace","default"]});
+      },200);
+    };
+    const reconnect=()=>{
+      const scheme=location.protocol==="https:"?"wss:":"ws:";
+      ws=new WebSocket(scheme+"//"+location.host+"/ws");
+      ws.onopen=()=>{setConnected(true);scheduleRefresh();};
+      ws.onmessage=scheduleRefresh;
+      ws.onclose=()=>{if(!disposed){setConnected(false);timer=setTimeout(reconnect,1800);}};
+    };
+    reconnect();
+    return()=>{disposed=true;clearTimeout(timer);clearTimeout(refresh);ws?.close();};
+  },[client]);
+  return connected;
+}

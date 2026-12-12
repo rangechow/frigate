@@ -1,0 +1,145 @@
+package frigate
+
+import (
+	"strings"
+	"time"
+)
+
+// Counters reflect retained runs at a point in time. Never expose run IDs,
+// wait-reason strings, interaction payloads or any other user-provided labels.
+type runMetrics struct {
+	Total              int      `json:"total"`
+	Queued             int      `json:"queued"`
+	Dispatched         int      `json:"dispatched"`
+	Running            int      `json:"running"`
+	Unknown            int      `json:"unknown"`
+	Completed          int      `json:"completed"`
+	Failed             int      `json:"failed"`
+	Cancelled          int      `json:"cancelled"`
+	Stopping           int      `json:"stopping"`
+	TimeoutStops       int      `json:"timeout_stops"`
+	Overdue            int      `json:"overdue"`
+	WorkspaceWaiting   int      `json:"workspace_waiting"`
+	EnvironmentWaiting int      `json:"environment_waiting"`
+	StartupSamples     int      `json:"startup_samples"`
+	AverageStartupMS   *float64 `json:"average_startup_ms"`
+	ResumeAttempts     int      `json:"resume_attempts"`
+	ResumeSucceeded    int      `json:"resume_succeeded"`
+	PendingApprovals   int      `json:"pending_approvals"`
+	PendingQuestions   int      `json:"pending_questions"`
+}
+
+type executionMetrics struct {
+	runMetrics
+	AsOf           time.Time              `json:"as_of"`
+	ByProtocol     map[string]*runMetrics `json:"by_protocol"`
+	CleanupFailed  int                    `json:"cleanup_failed"`
+	CleanupPending int                    `json:"cleanup_pending"`
+}
+
+func (m *runMetrics) add(r Run, at time.Time, maxTimeout int) {
+	m.Total++
+	// Unknown is an observation, but reporting it in an exclusive bucket
+	// prevents an indeterminate execution from inflating the running count.
+	state := r.Status
+	if active(r) && r.Observation == "unknown" {
+		state = "unknown"
+	}
+	switch state {
+	case "queued":
+		m.Queued++
+		switch {
+		case strings.HasPrefix(r.WaitReason, "工作区被占用"):
+			m.WorkspaceWaiting++
+		case r.WaitReason == "环境并发已满":
+			m.EnvironmentWaiting++
+		}
+	case "dispatched":
+		m.Dispatched++
+	case "running":
+		m.Running++
+	case "unknown":
+		m.Unknown++
+	case "completed":
+		m.Completed++
+	case "failed":
+		m.Failed++
+	case "cancelled":
+		m.Cancelled++
+	}
+	if among(r.Status, "failed", "cancelled") && (r.CancelledBy == "timeout" || among(r.Reason, "timeout", "execution_timeout")) {
+		m.TimeoutStops++
+	}
+	if active(r) && r.Status != "queued" {
+		if r.CancelRequested != nil {
+			m.Stopping++
+		}
+		timeout := r.Config.Execution.Timeout
+		if r.Plan != nil {
+			timeout = r.Plan.Runtime.Timeout
+		}
+		if timeout <= 0 {
+			timeout = 1800
+		}
+		if maxTimeout > 0 {
+			timeout = min(timeout, maxTimeout)
+		}
+		if r.Dispatched != nil && !at.Before(r.Dispatched.Add(time.Duration(timeout)*time.Second)) {
+			m.Overdue++
+		}
+	}
+	if state == "running" && r.CancelRequested == nil {
+		for _, x := range r.Interactions {
+			if x.Status != "pending" || !x.Expires.After(at) {
+				continue
+			}
+			switch x.Kind {
+			case "approval":
+				m.PendingApprovals++
+			case "question":
+				m.PendingQuestions++
+			}
+		}
+	}
+	if r.Started != nil && r.Dispatched != nil && !r.Started.Before(*r.Dispatched) {
+		m.StartupSamples++
+		if m.AverageStartupMS == nil {
+			m.AverageStartupMS = new(float64)
+		}
+		ms := float64(r.Started.Sub(*r.Dispatched)) / float64(time.Millisecond)
+		*m.AverageStartupMS += (ms - *m.AverageStartupMS) / float64(m.StartupSamples)
+	}
+	if r.Dispatched != nil && r.Plan != nil && r.Plan.Session.Mode == "resume" {
+		m.ResumeAttempts++
+		if r.Actual != nil && r.Actual.Resumed {
+			m.ResumeSucceeded++
+		}
+	}
+}
+
+func collectMetrics(st *State, at time.Time, maxTimeout int) executionMetrics {
+	m := executionMetrics{AsOf: at, ByProtocol: map[string]*runMetrics{"v1": {}, "v2": {}}}
+	for _, r := range st.Runs {
+		group := "v1" // pre-versioned launchers
+		switch r.Protocol {
+		case 0, 1:
+		case 2:
+			group = "v2"
+		default:
+			group = "other"
+			if m.ByProtocol[group] == nil {
+				m.ByProtocol[group] = &runMetrics{}
+			}
+		}
+		m.add(r, at, maxTimeout)
+		m.ByProtocol[group].add(r, at, maxTimeout)
+	}
+	for _, job := range st.Cleanup {
+		if job.Status == "failed" {
+			m.CleanupFailed++
+		} else {
+			m.CleanupPending++
+		}
+	}
+	return m
+}

@@ -1,0 +1,235 @@
+package frigate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"time"
+)
+
+type checkReceipt struct {
+	ID string `json:"check_id"`
+}
+
+func checkVersion(st *State, kind, ref string) string {
+	a := st.Settings
+	version := []any{kind, ref, a.Runtime}
+	if st.Routing != nil {
+		version = append(version, st.Routing.Ref)
+	}
+	switch kind {
+	case "model":
+		m := a.Models[ref]
+		p := a.Providers[m.Provider]
+		c := a.Credentials[p.Credential]
+		version = append(version, m.Revision, p.Revision, c.Revision, c.PendingOperation, c.Enabled)
+	case "environment":
+		version = append(version, a.Environments[ref].Revision)
+	}
+	return digest(version)
+}
+func projectCheck(st *State, c SettingCheck) SettingCheck {
+	if among(c.Status, "running", "pending") && now().Sub(c.Created) > 2*time.Minute {
+		failCheck(&c, "check_timeout")
+	}
+	if c.ConfigRevision != checkVersion(st, c.Kind, c.Ref) {
+		c.Status = "stale"
+		c.Message = "配置已变化，需要重新检查"
+		c.Code = ""
+	}
+	return c
+}
+func latestCheck(st *State, kind, ref string) *SettingCheck {
+	var latest SettingCheck
+	for _, c := range st.Settings.Checks {
+		if c.Kind == kind && c.Ref == ref && c.Created.After(latest.Created) {
+			latest = c
+		}
+	}
+	if latest.ID == "" {
+		return nil
+	}
+	c := projectCheck(st, latest)
+	return &c
+}
+
+func queueCheck(st *State, kind, ref string, raw json.RawMessage) (any, error) {
+	if err := strictSetting(raw, &struct{}{}); err != nil {
+		return nil, err
+	}
+	if _, err := makeCheckPlan(st, kind, ref); err != nil {
+		return nil, err
+	}
+	t := now()
+	inFlight, recent := 0, 0
+	for _, c := range st.Settings.Checks {
+		if c.PrincipalID == st.Principal.ID && t.Sub(c.Created) < time.Minute {
+			recent++
+		}
+		if among(c.Status, "pending", "running") && t.Sub(c.Created) < 2*time.Minute {
+			if c.Kind == kind && c.Ref == ref {
+				return nil, conflict("check_pending", "此项已有检查正在进行")
+			}
+			inFlight++
+		}
+	}
+	if inFlight >= 4 || recent >= 20 {
+		return nil, &problem{Code: "check_rate_limit", Message: "检查过于频繁，请稍后再试", Status: 429}
+	}
+	check := SettingCheck{ID: id(), Kind: kind, Ref: ref, Status: "pending", Created: t, PrincipalID: st.Principal.ID, ConfigRevision: checkVersion(st, kind, ref)}
+	st.Settings.Checks[check.ID] = check
+	st.auditSetting("check."+kind, ref, st.Settings.Runtime.Revision)
+	return checkReceipt{check.ID}, nil
+}
+
+var checkErrors = map[string]string{
+	"launcher_missing":           "运行时入口未配置",
+	"not_installed":              "运行时尚未安装",
+	"check_timeout":              "检查超时",
+	"credential_unavailable":     "凭据不可用",
+	"credential_source_mismatch": "实际凭据来源与授权配置不一致",
+	"provider_auth_failed":       "模型服务拒绝鉴权，请核对授权",
+	"workspace_mismatch":         "工作区或目录与配置不符",
+	"capability_unavailable":     "当前运行时缺少所需能力",
+	"protocol_mismatch":          "协议版本不兼容",
+	"resource_unresolved":        "引用的资源不可用",
+	"check_failed":               "检查未通过，请核对部署配置",
+}
+
+func failCheck(c *SettingCheck, code string) {
+	if checkErrors[code] == "" {
+		code = "check_failed"
+	}
+	c.Status, c.Code, c.Message = "failed", code, checkErrors[code]
+}
+
+var versionPattern = regexp.MustCompile(`^v?[0-9][A-Za-z0-9+_.-]{0,45}$`)
+
+func projectCheckResult(c *SettingCheck, result map[string]any, err error) {
+	if err != nil {
+		var p *problem
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			failCheck(c, "check_timeout")
+		case errors.As(err, &p):
+			failCheck(c, p.Code)
+		default:
+			failCheck(c, err.Error())
+		}
+		return
+	}
+	code, _ := result["code"].(string)
+	if len(result) == 0 || code != "" || result["ok"] == false || result["status"] == "failed" {
+		failCheck(c, code)
+		return
+	}
+	c.Status, c.Message = "passed", "检查通过"
+	// Upstream messages, addresses, environment dumps and model output are not
+	// suitable check metadata. Copy only version tuples and known features.
+	c.Versions = map[string]string{}
+	for _, k := range []string{"runtime", "sdk", "dsh", "dsh-remote", "frigate-tools"} {
+		version, _ := result[k+"_version"].(string)
+		switch versions := result["versions"].(type) {
+		case map[string]string:
+			version = versions[k]
+		case map[string]any:
+			version, _ = versions[k].(string)
+		}
+		if versionPattern.MatchString(version) {
+			c.Versions[k] = version
+		}
+	}
+	var capabilities []string
+	switch raw := result["capabilities"].(type) {
+	case []string:
+		capabilities = raw
+	case []any:
+		for _, v := range raw {
+			if name, ok := v.(string); ok {
+				capabilities = append(capabilities, name)
+			}
+		}
+	case map[string]any:
+		for k, v := range raw {
+			if v == true {
+				capabilities = append(capabilities, k)
+			}
+		}
+	}
+	for _, name := range capabilities {
+		if among(name, "session", "resume", "session_resume", "cancel", "approval", "approvals", "question", "questions", "user_questions", "interaction", "interactions", "action", "actions", "tool", "tools", "platform_tools", "mcp", "skills", "memory", "knowledge", "workspace", "local", "remote", "dsh-remote", "remote_workspace", "usage", "cleanup", "runtime", "model", "environment", "check") {
+			c.Capabilities = append(c.Capabilities, name)
+		}
+	}
+	slices.Sort(c.Capabilities)
+}
+
+func (s *Server) runCheck(id string, p Principal) {
+	d := s.Deployment
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	var c SettingCheck
+	var plan ExecutionPlan
+	var snapshot SettingsState
+	var preparation error
+	err := s.Store.Update(ctx, func(st *State) error {
+		st.Principal = p
+		d.Prepare(st)
+		current, ok := st.Settings.Checks[id]
+		if !ok || current.Status != "pending" {
+			return nil
+		}
+		c = projectCheck(st, current)
+		if c.Status != "stale" {
+			plan, preparation = makeCheckPlan(st, c.Kind, c.Ref)
+			snapshot = st.Settings
+			c.Status = "running"
+		}
+		st.Settings.Checks[id] = c
+		return nil
+	})
+	if err != nil || c.ID == "" {
+		return
+	}
+	s.Notify()
+	if c.Status == "stale" {
+		return
+	}
+	env := map[string]string{}
+	if preparation == nil {
+		switch c.Kind {
+		case "model":
+			env, preparation = d.CredentialEnv(&State{Settings: snapshot}, snapshot.Providers[plan.Runtime.Model.Provider])
+		case "environment":
+			preparation = d.ValidateEnvironment(snapshot.Environments[c.Ref], plan.Environment.Directory)
+		}
+	}
+	var result map[string]any
+	switch {
+	case preparation != nil:
+		projectCheckResult(&c, nil, preparation)
+	case s.RuntimeCheck == nil:
+		failCheck(&c, "launcher_missing")
+	default:
+		result, err = s.RuntimeCheck(ctx, c.Kind, plan, env)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		projectCheckResult(&c, result, err)
+	}
+	t := now()
+	c.CheckedAt = &t
+	finish, done := context.WithTimeout(context.Background(), 10*time.Second)
+	defer done()
+	if err := s.Store.Update(finish, func(st *State) error {
+		d.Prepare(st)
+		if st.Settings.Checks[id].Status == "running" {
+			st.Settings.Checks[id] = projectCheck(st, c)
+		}
+		return nil
+	}); err == nil {
+		s.Notify()
+	}
+}

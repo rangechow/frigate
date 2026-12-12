@@ -1,0 +1,244 @@
+// Use only against a disposable, loopback instance of Frigate and the test-v2.mjs
+// launcher. This test creates settings, drafts, sessions, agents, a team and a Work.
+const assert = require("node:assert/strict");
+const { chromium } = require(process.env.PLAYWRIGHT || "playwright");
+
+const {
+  BASE_URL, CHROME, FRIGATE_ADMIN_PASSWORD, FRIGATE_PASSWORD, TEST_ROOT,
+  TEST_MODEL_ID = "deepseek-chat", SKIP_SETUP, CHECK_MODEL, SETTINGS_ONLY, SMOKE_SHOTS,
+} = process.env;
+assert(BASE_URL && FRIGATE_ADMIN_PASSWORD, "Set BASE_URL and FRIGATE_ADMIN_PASSWORD");
+const base = new URL(BASE_URL);
+assert(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname), "Use a disposable local test instance");
+const suffix = Date.now().toString(36);
+const ref = type => type + "-" + suffix;
+const name = type => "Smoke " + ref(type);
+const credentials = FRIGATE_PASSWORD ? {username:"tester", password:FRIGATE_PASSWORD} : undefined;
+
+async function smoke(page) {
+  const errors = [];
+  page.setDefaultTimeout(15000);
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("response", response => {
+    if (response.status() >= 400 && response.url().includes("/api/")) {
+      errors.push(response.status() + " " + new URL(response.url()).pathname);
+    }
+  });
+  page.on("dialog", async dialog => {
+    if(dialog.message().includes("模型费用") && CHECK_MODEL!=="1")return dialog.dismiss();
+    return dialog.accept();
+  });
+  const button = (label,root=page) => root.getByRole("button",{name:label,exact:true});
+  const link = (label,root=page.locator(".sidebar nav")) => root.getByRole("link",{name:label,exact:true});
+  const tab = label => link(label,page.locator(".settings-tabs")).click();
+  const field = (label,root=page) => root.locator("label.field").filter({has:page.getByText(label,{exact:true})}).locator("input,textarea,select");
+  const modal = page.getByRole("dialog");
+  const fill = (label,value) => field(label,modal).fill(value);
+  const start = async (label,kind) => {
+    await button(label).click();
+    await fill("名称",name(kind));
+    await fill("引用标识",ref(kind));
+  };
+  const finish = async label => {
+    await button(label,modal).click();
+    await modal.waitFor({state:"hidden"});
+  };
+  const row = kind => page.locator(".setting-entry").filter({hasText:name(kind)});
+  const checkWidth = async () => {
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1), "Horizontal overflow");
+  };
+  const snapshot = async id => {
+    if(SMOKE_SHOTS)await page.screenshot({path:SMOKE_SHOTS+"/"+id+".png",fullPage:true});
+  };
+
+  await page.goto(base.origin+"/#/settings");
+  await field("管理员密码").fill(FRIGATE_ADMIN_PASSWORD);
+  await button("登录管理界面").click();
+  await button("检查运行环境").waitFor();
+  await checkWidth();
+  assert((await page.locator(".runtime-check").innerText()).includes("协议 v2"),"Expected test-v2 launcher");
+  if(SKIP_SETUP!=="1"){
+    await tab("凭据");
+    await start("添加凭据","credential");
+    const managed=await field("凭据来源",modal).locator('option[value="managed"]').count();
+    if(managed){
+      await field("凭据来源",modal).selectOption("managed");
+      await button("保存凭据",modal).click();
+      await fill("新密钥",ref("nonsecret"));
+      await button("提交新密钥",modal).click();
+      await finish("完成");
+      await button("轮换",row("credential")).click();
+      await fill("新密钥",ref("rotated"));
+      await button("提交新密钥",modal).click();
+      await finish("完成");
+      assert(!(await page.locator("body").innerText()).includes(ref("rotated")));
+    }else{
+      await finish("保存凭据");
+    }
+    await row("credential").getByText("已配置",{exact:true}).waitFor();
+    await tab("模型");
+    await start("添加提供方","provider");
+    await field("模型凭据",modal).selectOption(ref("credential"));
+    await finish("保存提供方");
+    await start("添加模型","model");
+    await field("提供方",modal).selectOption(ref("provider"));
+    await fill("模型 ID",TEST_MODEL_ID);
+    await finish("保存模型");
+    await tab("执行环境");
+    await start("添加环境","environment");
+    if(TEST_ROOT)await fill("允许的根目录",TEST_ROOT);
+    await field("可用范围",modal).selectOption("all");
+    await finish("保存执行环境");
+    await tab("DSH Runtime");
+    await field("默认模型").selectOption(ref("model"));
+    await field("默认环境").selectOption(ref("environment"));
+    await button("保存默认值").click();
+    await page.getByText("已保存",{exact:true}).waitFor();
+  }
+  await button("检查运行环境").click();
+  await page.locator(".runtime-check").getByText("验证通过",{exact:true}).waitFor();
+  await page.getByLabel("指标协议").selectOption("v2");
+  await page.locator(".runtime-counters").waitFor();
+  await snapshot("runtime");
+  const environment=await field("默认环境").inputValue();
+  const model=await field("默认模型").inputValue();
+  await tab("执行环境");
+  if(SKIP_SETUP!=="1"){
+    await button("检查绑定",row("environment")).click();
+    await row("environment").getByText("验证通过",{exact:true}).waitFor();
+  }
+  await page.setViewportSize({width:390,height:844});
+  await checkWidth();
+  await tab("模型");
+  if(CHECK_MODEL==="1"&&SKIP_SETUP!=="1"){
+    await button("测试连接",row("model")).click();
+    await row("model").getByText("验证通过",{exact:true}).waitFor();
+  }
+  await checkWidth();
+  await snapshot("mobile");
+  await page.setViewportSize({width:1440,height:900});
+  if(SETTINGS_ONLY!=="1"){
+    async function createAgent(kind,debug){
+      await link("Agents").click();
+      await button("新建 Agent").click();
+      await field("名称").fill(name(kind));
+      await field("Prompt · Markdown").fill("Frigate test fixture.");
+      if(model){
+        const options=field("模型").locator("option:not([value=''])");
+        await options.first().waitFor({state:"attached"});
+        const value=await options.evaluateAll((items,ref)=>items.find(item=>
+          item.value===ref||item.value.startsWith("[")&&JSON.parse(item.value)[0]===ref)?.value,model);
+        assert(value,"Configured model missing");
+        await field("模型").selectOption(value);
+      }
+      if(environment)await field("执行环境").selectOption(environment);
+      if(debug){
+        const hasMemory=await field("记忆来源").locator("option").evaluateAll(items=>items.some(item=>item.value.includes("test-memory")));
+        if(hasMemory){
+          const section=page.locator(".capabilities details").filter({hasText:"长期记忆"});
+          await section.locator("summary").click();
+          const options=field("记忆来源").locator("option");
+          await field("记忆来源").selectOption(await options.evaluateAll(items=>items.find(item=>item.value.includes("test-memory")).value));
+          await page.getByLabel("允许正式工作写入记忆").check();
+          const mcp=page.locator(".capabilities details").filter({hasText:"MCP 服务"});
+          await mcp.locator("summary").click();
+          await button("添加绑定",mcp).click();
+          const services=field("资源引用",mcp);
+          await services.selectOption(await services.locator("option").evaluateAll(items=>items.find(item=>item.value.includes("test-mcp")).value));
+          await mcp.getByLabel("仅允许指定工具").check();
+          await mcp.getByLabel("query").check();
+        }
+        await button("保存草稿").click();
+        await button("新建会话").click();
+        const send = async value => {
+          await field("测试消息").fill(value);
+          await button("发送").click();
+        };
+        const complete = i=>page.locator(".test-log").getByText("正常结束",{exact:true}).nth(i).waitFor();
+        await send("hello");
+        await complete(0);
+        await send("approve");
+        await button("仅允许本次").waitFor();
+        await snapshot("approval");
+        await page.reload();
+        if(hasMemory){
+          assert(await page.getByLabel("允许正式工作写入记忆").isChecked());
+          assert(await page.getByLabel("query").isChecked());
+          assert(!await page.getByLabel("inspect").isChecked());
+          console.log("Passed managed memory write and scoped MCP tool selection after reload");
+        }
+        await button("仅允许本次").click();
+        await complete(1);
+        await send("question");
+        const interaction=page.locator(".interaction");
+        await interaction.waitFor();
+        const choices=interaction.locator("input");
+        if(await choices.count())await choices.first().check();
+        else await interaction.locator("textarea").first().fill("Fixture answer");
+        await button("发送回答").click();
+        await complete(2);
+        await page.locator(".test-log .run-toggle").last().click();
+        await page.locator(".run-evidence").getByText(/恢复会话/).waitFor();
+        await send("hold");
+        const latest=page.locator(".test-log .run-row").last();
+        await latest.getByText("执行中",{exact:true}).waitFor();
+        await button("停止",latest).click();
+        await latest.getByText("已停止",{exact:true}).waitFor();
+        await send("error");
+        await latest.getByText("失败",{exact:true}).waitFor();
+        await button("重试",latest).click();
+        await button("确认重试",latest).click();
+        await page.locator(".test-log .run-row").nth(5).getByText("失败",{exact:true}).waitFor();
+        await send("lost");
+        await latest.getByText("状态待确认",{exact:true}).waitFor();
+        assert.equal(await button("重试",latest).count(),0);
+        await button("记录已核实的终态",latest).click();
+        await field("实际终态",latest).selectOption("failed");
+        await field("核实依据",latest).fill("Disposable test executor ended without result.");
+        await button("保存终态",latest).click();
+        await latest.getByText("失败",{exact:true}).waitFor();
+      }
+      await button("发布更新").click();
+      await button("确认发布").click();
+      await page.getByRole("heading",{name:name(kind),exact:true}).waitFor();
+    }
+    await createAgent("leader",true);
+    await createAgent("member",false);
+    await link("Teams").click();
+    await button("新建 Team").click();
+    await field("名称").fill(name("team"));
+    await field("队长").selectOption({label:name("leader")+" · v1"});
+    await page.getByLabel("选择成员").selectOption({label:name("member")});
+    await button("添加").click();
+    await button("保存 Team").click();
+    await button("派发工作").click();
+    await field("标题").fill(name("work"));
+    if(environment)await field("执行环境").selectOption(environment);
+    await button("预览并确认").click();
+    await page.locator(".member-scopes summary").waitFor();
+    await button("保存并派发").click();
+    await button("确认完成").click();
+    await page.waitForFunction(()=>document.querySelector(".properties .status-picker select")?.value==="done");
+  }
+  await link("Settings").click();
+  if(SETTINGS_ONLY!=="1"){
+    await page.getByLabel("指标协议").selectOption("v2");
+    await page.locator(".runtime-metrics").getByText(/已保留 [1-9]/).waitFor();
+  }
+  await button("退出管理").click();
+  await field("管理员密码").waitFor();
+  await checkWidth();
+  assert.deepEqual(errors,[]);
+  console.log("Passed Settings and authentication"+(SETTINGS_ONLY==="1"?"":", Agent, debug, approvals, questions, session resume, cancellation, retry, manual resolution, Work and Team"));
+}
+
+(async()=>{
+  const browser=await chromium.launch({executablePath:CHROME||undefined,headless:true});
+  try{
+    const page=await browser.newPage({httpCredentials:credentials,viewport:{width:1440,height:900}});
+    try{await smoke(page);}catch(e){
+      console.error("Failed on",new URL(page.url()).hash,await page.getByRole("alert").allTextContents());
+      throw e;
+    }
+  }finally{await browser.close();}
+})().catch(err=>{console.error(err.message);process.exitCode=1;});
