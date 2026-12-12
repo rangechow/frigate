@@ -84,6 +84,18 @@ test('task projection distinguishes current triggers, notes, and resumed history
   assert.equal(sanitize('sk-0123456789 secret Bearer abcdefg'),'[redacted] secret [redacted]')
 })
 
+test('a scheduled follow-up carries its own instruction on both new and resumed work sessions', () => {
+  const trigger = { type: 'scheduled_follow_up', occurrence_id: 'o', content: '补齐今天的报价' }
+  for (const mode of ['new', 'resume']) {
+    const request = prompt({ purpose: 'work', work: { id: 'w' }, session: { mode },
+      task: { triggers: [trigger] }, comments: [{ content: '仅供备注', comment_type: 'note' }] })
+    const context = JSON.parse(request.slice(request.indexOf('\n') + 1))
+    assert.deepEqual(context.current_requests, [trigger])
+    assert.deepEqual(context.background_comments, [])
+    assert.equal(context.work.id, 'w')
+  }
+})
+
 test('platform tools map calls and preserve retry identity without accepting impersonation',async () => {
   const calls=[]
   const all=platformTools(true,async(call,action)=>{calls.push(action);return 'ok'})

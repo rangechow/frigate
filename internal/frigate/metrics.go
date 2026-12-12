@@ -31,6 +31,7 @@ type runMetrics struct {
 
 type executionMetrics struct {
 	runMetrics
+	Schedules      scheduleMetrics        `json:"schedules"`
 	AsOf           time.Time              `json:"as_of"`
 	ByProtocol     map[string]*runMetrics `json:"by_protocol"`
 	CleanupFailed  int                    `json:"cleanup_failed"`
@@ -119,6 +120,7 @@ func (m *runMetrics) add(r Run, at time.Time, maxTimeout int) {
 
 func collectMetrics(st *State, at time.Time, maxTimeout int) executionMetrics {
 	m := executionMetrics{AsOf: at, ByProtocol: map[string]*runMetrics{"v1": {}, "v2": {}}}
+	m.Schedules = collectScheduleMetrics(st, at)
 	for _, r := range st.Runs {
 		group := "v1" // pre-versioned launchers
 		switch r.Protocol {
@@ -141,5 +143,56 @@ func collectMetrics(st *State, at time.Time, maxTimeout int) executionMetrics {
 			m.CleanupPending++
 		}
 	}
+	return m
+}
+
+type scheduleMetrics struct {
+	scheduleTotals
+	Active            int   `json:"active"`
+	Due               int   `json:"due"`
+	Queued            int   `json:"queued"`
+	OldestDelay       int   `json:"oldest_delay_seconds"`
+	DispatchSamples   int   `json:"dispatch_samples"`
+	AverageDispatchMS int64 `json:"average_dispatch_ms"`
+	StartSamples      int   `json:"start_samples"`
+	AverageQueueMS    int64 `json:"average_queue_ms"`
+}
+
+func collectScheduleMetrics(st *State, at time.Time) scheduleMetrics {
+	var m scheduleMetrics
+	for _, item := range st.Schedules {
+		t := item.Totals
+		m.Created += t.Created
+		m.FollowedUp += t.FollowedUp
+		m.Skipped += t.Skipped
+		m.Failed += t.Failed
+		m.Missed += t.Missed
+		if item.Status == "active" {
+			m.Active++
+			if !st.ScheduleDisabled && item.Next != nil && !item.Next.After(at) {
+				m.Due++
+				m.OldestDelay = max(m.OldestDelay, int(at.Sub(*item.Next).Seconds()))
+			}
+		}
+	}
+	for _, r := range st.Runs {
+		origin := r.Schedule
+		if origin == nil || r.RetryOf != "" {
+			continue
+		}
+		if r.Status == "queued" {
+			m.Queued++
+		}
+		if origin.Mode == "auto" {
+			m.DispatchSamples++
+			m.AverageDispatchMS += max(0, origin.DispatchedAt.Sub(origin.ScheduledFor).Milliseconds())
+		}
+		if r.Started != nil {
+			m.StartSamples++
+			m.AverageQueueMS += max(0, r.Started.Sub(origin.DispatchedAt).Milliseconds())
+		}
+	}
+	m.AverageDispatchMS /= int64(max(m.DispatchSamples, 1))
+	m.AverageQueueMS /= int64(max(m.StartSamples, 1))
 	return m
 }

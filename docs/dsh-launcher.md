@@ -8,6 +8,8 @@ Frigate 的 DshAdapter 启动由管理员配置的程序。程序从标准输入
 
 首行输入为 RunInput，包含 run_id、purpose、agent_id、config、可选 session_id。正式执行还包含 work、comments、children、artifacts、team、agent_versions、leader、collaboration_protocol。测试执行会带 message，其长期记忆资源为空。具体字段见 [RunInput](../internal/frigate/model.go)。
 
+[定时跟进](work-schedules.md#4-原工作跟进) 的正式执行也会带 `message`。请根据 `purpose` 区分正式工作和调试，使用 `message` 作为该轮跟进要求，原 Work 和有效评论作为背景，续接会话时也须投递本轮要求。外部 v1 启动器没有能力协商，启用前请用测试工作确认它会处理这个字段。内置 v2 Runtime 通过 `task.triggers[].content` 接收跟进要求。
+
 | stdout 事件 | 字段与含义 |
 | --- | --- |
 | session | session_id，提供同一上下文中可续用的会话标识 |

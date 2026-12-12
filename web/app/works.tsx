@@ -1,20 +1,22 @@
 "use client";
 import { RunRow } from "./run";
+import { ScheduleAccess, schedulePath, useScheduleData } from "./schedule-data";
+import { FollowUpImpact, ScheduleEditor, TimingTabs } from "./schedule-editor";
+import { FollowUpPanel, ScheduleSource, Schedules } from "./schedules";
+import { scheduleTime } from "./schedule-time";
 import { WebhookSource } from "./webhook";
 import { useRef, useState } from "react";
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpDown, ChartNoAxesColumnIncreasing,
-  Check, ChevronRight, Columns3, History, List, Pencil, Play, Plus,
-  Reply, Send, Square, UserRound, Webhook,
+  CalendarClock, Check, ChevronRight, Columns3, History, List, Pencil, Play, Plus,
+  Repeat, Reply, Send, Square, UserRound, Webhook,
 } from "lucide-react";
 import { Assignee, Priority, StatusIcon } from "./visuals";
 import { ArchiveFilter, Back, FilterSelect, SearchBox } from "./components";
-import { Activity, Agent, api, Artifact, Binding, Comment, date, live, Preview, priorities, query, Reference, Resource, Run, states, Status, Team, useData, useOperator, usePage, Work } from "./data";
-import { available, EnvironmentSelect, ResourceGuidance } from "./resources";
+import { Activity, Agent, api, Artifact, Binding, Comment, date, FollowUp, live, Preview, priorities, query, Reference, Run, states, Status, Team, useData, usePage, Work } from "./data";
+import { assigneeKey, Assignment, Choice, ReferenceForm, referenceNames, WorkContent, WorkValues } from "./work-fields";
 import { Avatar, Badge, Banner, Empty, Field, Go, Header, PreviewTargets, Section, Spin, useSave } from "./components";
 
-type Choice={id:string;type:"agent"|"team";name:string;avatar?:string};
-type WorkValues = Pick<Work,"title"|"description"|"acceptance_criteria"|"status"|"priority"|"assignee_id"|"assignee_type"|"environment_ref"|"directory"> & {inputs:Reference[]};
 type DraftComment={content:string;parent_comment_id:string;mentions:Choice[];comment_type:string;suppress_agent_ids:string[];selected_target_contexts:Record<string,string>};
 const blankComment=():DraftComment=>({content:"",parent_comment_id:"",mentions:[],comment_type:"comment",suppress_agent_ids:[],selected_target_contexts:{}});
 const stateOptions=Object.entries(states) as [Status,string][];
@@ -29,24 +31,33 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
   const [sort,setSort]=useState<{key:"updated_at"|"priority"|"identifier";descending:boolean}>({key:"updated_at",descending:true});
   const [archived,setArchived]=useState(false);
   const [source,setSource]=useState("");
-  const list=usePage<Work>("/works?"+query({q:search,priority,assignee_id:assignee,archived:archived?"true":undefined,source}));
+  const [follow,setFollow]=useState(false);
+  const special=mode==="template"||mode==="follow-up"||mode==="scheduled";
+  const access=useScheduleData<ScheduleAccess>(schedulePath+"?limit=1",special||id==="new"&&mode!=="child");
+  const list=usePage<Work>("/works?"+query({q:search,priority,assignee_id:assignee,archived:archived?"true":undefined,source,has_follow_up:follow?"true":undefined}),!id);
   const agents=usePage<Agent>("/agents?archived=true");
   const teams=usePage<Team>("/teams?archived=true");
-  const detail=useData<Work>(`/works/${id}`,!!id&&id!=="new");
+  const detail=useData<Work>(`/works/${id}`,!!id&&id!=="new"&&id!=="schedules");
   const choices:Choice[]=[
     ...(agents.data??[]).filter(a=>!!a.published_version_id&&!a.archived).map(a=>({id:a.id,type:"agent" as const,name:a.identity.name,avatar:a.identity.avatar_ref})),
     ...(teams.data??[]).filter(t=>!t.archived).map(t=>({id:t.id,type:"team" as const,name:t.name,avatar:t.avatar_ref})),
   ];
   const name=(id:string)=>agents.data?.find(a=>a.id===id)?.identity.name??teams.data?.find(t=>t.id===id)?.name??"未分配";
-  if(id==="new")return <WorkEditor key={`${mode}/${tail}`} go={go} choices={choices} preselected={choices.find(c=>c.id===tail&&c.type===mode)} parent={mode==="child"?tail:undefined} defaultStatus={mode==="status"&&stateOptions.some(([key])=>key===tail)?tail as Status:undefined}/>;
+  if(id==="schedules")return <Schedules id={mode} tail={tail} go={go} choices={choices} name={name}/>;
+  if(special&&!access.data?.can_manage)return access.isPending?<Spin/>:<Banner text={access.error?.message||"请以管理员身份登录后管理定时任务。"}/>;
+  if(id==="new"&&mode==="scheduled")return <ScheduleEditor key="scheduled" choices={choices} go={go} enabled={!!access.data?.enabled} back="works/schedules"/>;
+  if(id==="new")return <WorkEditor access={access.data} key={`${mode}/${tail}`} go={go} choices={choices} preselected={choices.find(c=>c.id===tail&&c.type===mode)} parent={mode==="child"?tail:undefined} defaultStatus={mode==="status"&&stateOptions.some(([key])=>key===tail)?tail as Status:undefined}/>;
   if(id){
     if(detail.isPending)return <Spin/>;
     if(!detail.data)return <Banner text={detail.error?.message}/>;
+    if(mode==="template"||mode==="follow-up")return <ScheduleEditor key={id+mode} choices={choices} go={go}
+      enabled={!!access.data?.enabled} back={"works/"+id} target={mode==="follow-up"?detail.data:undefined}
+      template={mode==="template"?detail.data:undefined}/>;
     if(mode==="edit")return <WorkEditor key={id} initial={detail.data} go={go} choices={choices}/>;
-    return <WorkDetail key={id} work={detail.data} go={go} choices={choices} name={name}/>;
+    return <WorkDetail key={id+mode+tail} focusRun={mode==="run"?tail:undefined} work={detail.data} go={go} choices={choices} name={name}/>;
   }
   const items=list.data??[];
-  const hasFilters=!!(search||priority||assignee||filter||archived||source);
+  const hasFilters=!!(search||priority||assignee||filter||archived||source||follow);
   const rows=items.filter(w=>!filter||w.status===filter);
   const rank=Object.keys(priorities);
   rows.sort((a,b)=>{
@@ -66,10 +77,10 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
       {title}<Icon size={13}/>
     </button>;
   }
-  const clear=()=>{setSearch("");setFilter("");setAssignee("");setPriority("");setArchived(false);setSource("");};
+  const clear=()=>{setSearch("");setFilter("");setAssignee("");setPriority("");setArchived(false);setSource("");setFollow(false);};
   const selectStatus=(value:string)=>{setFilter(value===filter?"":value);};
   return <>
-    <Header title="Works" count={list.data?.length}>
+    <Header title="Works" count={list.data?items.length:undefined}>
       <button className="primary" onClick={()=>go("works/new")}><Plus size={16}/>新建 Work</button>
     </Header>
     <div className="view-strip">
@@ -93,13 +104,17 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
       </FilterSelect>
       <FilterSelect label="创建来源" value={source} icon={Webhook} onChange={setSource}>
         <option value="">创建来源</option><option value="manual">手动创建</option>
-        <option value="webhook">仅 Webhook</option>
+        <option value="webhook">仅 Webhook</option><option value="scheduled">定时派发</option>
       </FilterSelect>
+      <button className="archive-filter" type="button" aria-pressed={follow} onClick={()=>setFollow(!follow)}>
+        <Repeat size={15}/>有跟进
+      </button>
       <ArchiveFilter checked={archived} onChange={setArchived}/>
       {hasFilters&&<button type="button" className="subtle reset-filters" onClick={clear}>清除筛选</button>}
       <div className="segmented" role="group" aria-label="显示方式">
         <button aria-pressed={!board} onClick={()=>setBoard(false)}><List size={16}/>列表</button>
         <button aria-pressed={board} onClick={()=>setBoard(true)}><Columns3 size={15}/>看板</button>
+        <button aria-pressed={false} onClick={()=>go("works/schedules")}><CalendarClock size={15}/>定时任务</button>
       </div>
     </div>
     <Banner text={list.error?.message}/>
@@ -137,8 +152,16 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
 function WorkMarks({work:w}:{work:Work}){
   return <>
     {w.webhook&&<Webhook size={13} className="hook-mark" aria-label="Webhook"/>}
+    {w.schedule&&<span title={"定时派发 · "+w.schedule.name}><CalendarClock size={14} className="hook-mark" aria-label="定时派发"/></span>}
+    {w.follow_up&&<span title={w.follow_up.name+" · "+scheduleTime(w.follow_up.next_fire_at,w.follow_up.timezone)}>
+      <Repeat size={14} className="follow-mark" aria-label="有跟进"/>
+    </span>}
   </>;
 }
+
+const willDispatch=(p:Preview)=>p.targets.some(t=>t.outcome==="enqueued"||t.outcome==="unavailable");
+const needsConsent=(p:Preview)=>willDispatch(p)||!!p.follow_ups?.length;
+const ending=(status:Status)=>status==="done"||status==="cancelled";
 
 function BoardCard({work:w,name,avatar,go}:{work:Work;name:string;avatar?:string;go:Go}){
   const {save,error,pending,setError}=useSave();
@@ -158,32 +181,22 @@ function BoardCard({work:w,name,avatar,go}:{work:Work;name:string;avatar?:string
       const status=e.target.value as Status;
       try{
         const preview=await api<Preview>("/works/preview-trigger","POST",{work_id:w.id,status});
-        if(preview.targets.some(t=>t.outcome==="enqueued"||t.outcome==="unavailable"))setMoving({status,preview});
+        if(needsConsent(preview))setMoving({status,preview});
         else await update(status,preview);
       }catch(e){setError((e as Error).message);}
     }}>{stateOptions.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></div>}
-    {moving&&<><PreviewTargets preview={moving.preview}/><div className="actions">
-      <button disabled={pending||moving.preview.targets.some(t=>t.outcome==="unavailable")} className="primary" onClick={()=>void update(moving.status,moving.preview)}>修改并派发</button>
-      <button disabled={pending} onClick={()=>void update(moving.status,undefined,true)}>暂不启动</button>
+    {moving&&<><PreviewTargets preview={moving.preview}/><FollowUpImpact items={moving.preview.follow_ups} ending={ending(moving.status)}/><div className="actions">
+      <button disabled={pending||moving.preview.targets.some(t=>t.outcome==="unavailable")} className="primary" onClick={()=>void update(moving.status,moving.preview)}>{willDispatch(moving.preview)?"修改并派发":"确认修改"}</button>
+      {willDispatch(moving.preview)&&<button disabled={pending} onClick={()=>void update(moving.status,undefined,true)}>暂不启动</button>}
       <button onClick={()=>setMoving(undefined)}>取消</button>
     </div></>}
     <Banner text={error}/>
   </article>;
 }
-function assigneeKey(type:string,id:string){return id?`${type}:${id}`:"";}
-function AssigneeSelect({value,choices,change}:{value:string;choices:Choice[];change:(v:string)=>void}){
-  return <Field label="负责人"><select value={value} onChange={e=>change(e.target.value)}>
-    <option value="">未分配</option>
-    {(["agent","team"] as const).map(type=><optgroup key={type} label={type==="agent"?"Agents":"Teams"}>
-      {choices.filter(c=>c.type===type).map(c=><option key={c.id} value={assigneeKey(c.type,c.id)}>{c.name}</option>)}
-    </optgroup>)}
-  </select></Field>;
-}
-function WorkEditor({initial,preselected,parent,defaultStatus,choices,go}:{initial?:Work;preselected?:Choice;parent?:string;defaultStatus?:Status;choices:Choice[];go:Go}){
+function WorkEditor({initial,preselected,parent,defaultStatus,choices,go,access}:{access?:ScheduleAccess;initial?:Work;preselected?:Choice;parent?:string;defaultStatus?:Status;choices:Choice[];go:Go}){
   const [draft,setDraft]=useState<Partial<WorkValues>>({});
-  const managed=useOperator().data?.protocol===2;
-  const resources=usePage<Resource>("/agent-resources?kind=execution",managed);
   const [inherit,setInherit]=useState(!!parent);
+  const [dispatch,setDispatch]=useState<"now"|"once"|"cron">("now");
   const work:WorkValues={
     title:initial?.title??"",description:initial?.description??"",acceptance_criteria:initial?.acceptance_criteria??"",
     status:initial?.status??defaultStatus??"todo",priority:initial?.priority??"none",assignee_id:initial?.assignee_id??preselected?.id??"",
@@ -214,42 +227,26 @@ function WorkEditor({initial,preselected,parent,defaultStatus,choices,go}:{initi
       {...write(noStart),preview_revision:noStart&&!suppress?undefined:preview?.preview_revision});
     if(v)go(`works/${v.entity.id}`);else setPreview(undefined);
   }
+  if(dispatch!=="now"){
+    if(!access?.can_manage)return <Banner text="定时任务管理权限已变化，请重新登录。"/>;
+    return <ScheduleEditor go={go} back="works" enabled={access.enabled} choices={choices}
+      newWork={{kind:dispatch,work,change,now:()=>setDispatch("now")}}/>;
+  }
   return <>
     <Back onClick={()=>go(initial?`works/${initial.id}`:parent?`works/${parent}`:"works")}>Works</Back>
     <Header title={initial?"编辑 Work":parent?"新建子 Work":"新建 Work"}/>
     <Banner text={error}/>
+    {!initial&&!parent&&access?.can_manage&&<TimingTabs value="now" immediate={()=>{}} change={k=>{change({});setDispatch(k);}}/>}
+    {!initial&&!parent&&access&&!access.can_manage&&<p className="notice">如需定时派发，请先以管理员身份<a href="#/settings">登录管理界面</a>。</p>}
     <form className="split" onSubmit={e=>{e.preventDefault();void check();}}>
-      <div className="stack">
-        <Section title="工作内容">
-          <Field label="标题"><input required placeholder="要完成什么工作？" value={work.title} onChange={e=>change({title:e.target.value})}/></Field>
-          <Field label="要求"><textarea rows={7} placeholder="补充背景、具体要求和注意事项" value={work.description} onChange={e=>change({description:e.target.value})}/></Field>
-          <Field label="验收标准"><textarea rows={4} placeholder="说明如何验收交付结果" value={work.acceptance_criteria} onChange={e=>change({acceptance_criteria:e.target.value})}/></Field>
-        </Section>
-        <Section title="输入与资料">
-          {work.inputs.map((x,i)=><ReferenceForm key={i} reference={x} onChange={v=>change({inputs:work.inputs.map((y,j)=>i===j?v:y)})} remove={()=>change({inputs:work.inputs.filter((_,j)=>i!==j)})}/>)}
-          <button type="button" onClick={()=>change({inputs:[...work.inputs,{kind:"text",name:"",content_or_ref:""}]})}><Plus size={15}/>添加资料</button>
-        </Section>
-      </div>
+      <div className="stack"><WorkContent work={work} change={change}/></div>
       <aside className="stack">
         <Section title="分配">
-          <AssigneeSelect value={assigneeKey(work.assignee_type,work.assignee_id)} choices={choices} change={v=>{const [type,id]=v.split(":");change({assignee_type:type,assignee_id:id??""});}}/>
-          <Field label="状态"><span className="status-picker form-picker"><StatusIcon tone={work.status}/><select value={work.status} onChange={e=>change({status:e.target.value as Status})}>{stateOptions.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></span></Field>
-          <Field label="优先级"><span className="status-picker form-picker"><Priority value={work.priority} compact/><select value={work.priority} onChange={e=>change({priority:e.target.value})}>{priorityOptions.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></span></Field>
-          {managed&&<div className="work-environment">
-            {parent&&<label className="inline"><input type="checkbox" checked={inherit} onChange={e=>{
-              setInherit(e.target.checked);change({environment_ref:"",directory:""});
-            }}/>继承父 Work 的环境设置</label>}
-            {!inherit&&<EnvironmentSelect resources={resources.data??[]} target={work.environment_ref} directory={work.directory}
-              empty="跟随 Agent" change={(environment_ref,directory)=>change({environment_ref,directory})}/>}
-            {resources.data&&!resources.data.some(available)&&<ResourceGuidance kind="environments"/>}
-            <Banner text={resources.error?.message}/>
-            {!inherit&&(work.environment_ref||work.directory)&&work.assignee_type==="team"&&<p className="muted">此设置将应用于队长与成员。请在派发前核对每个目标。</p>}
-            {initial?.owner_binding_id&&(initial.environment_ref!==work.environment_ref||initial.directory!==work.directory)&&
-              <p className="notice">修改环境会创建新的执行绑定，已有执行和旧讨论保留原配置。</p>}
-          </div>}
+          <Assignment {...{work,change,choices,initial,parent,inherit,setInherit}}/>
           <label className="inline"><input type="checkbox" checked={suppress} onChange={e=>{setSuppress(e.target.checked);change({});}}/> 本次暂不启动</label>
           {!preview&&<div className="actions"><button className="primary" disabled={busy||pending||!work.title.trim()}>{busy?"检查中…":"预览并确认"}</button></div>}
           <PreviewTargets preview={preview}/>
+          <FollowUpImpact items={preview?.follow_ups} ending={ending(work.status)}/>
           {preview&&<div className="actions">
             {!preview.targets.some(t=>t.outcome==="unavailable")&&<button className="primary" type="button" disabled={pending} onClick={()=>void commit(suppress)}>{preview.targets.some(t=>t.outcome==="enqueued")?"保存并派发":"确认保存"}</button>}
             {!suppress&&preview.targets.some(t=>t.outcome==="enqueued"||t.outcome==="unavailable")&&<button type="button" disabled={pending} onClick={()=>void commit(true)}>仅保存</button>}
@@ -259,25 +256,13 @@ function WorkEditor({initial,preselected,parent,defaultStatus,choices,go}:{initi
     </form>
   </>;
 }
-function ReferenceForm({reference:r,onChange,remove}:{reference:Reference;onChange:(r:Reference)=>void;remove?:()=>void}){
-  return <div className="resource"><div className="two">
-    <Field label="类型"><select value={r.kind} onChange={e=>onChange({...r,kind:e.target.value})}>
-      {Object.entries(referenceNames).map(([k,v])=><option key={k} value={k}>{v}</option>)}
-    </select></Field>
-    <Field label="名称"><input value={r.name} onChange={e=>onChange({...r,name:e.target.value})}/></Field>
-    </div>
-    <Field label="内容或引用"><textarea required rows={2} value={r.content_or_ref} onChange={e=>onChange({...r,content_or_ref:e.target.value})}/></Field>
-    {remove&&<button type="button" onClick={remove}>移除</button>}
-  </div>;
-}
-const referenceNames:Record<string,string>={text:"文本",link:"链接",file:"文件引用",directory:"目录",report:"报告",build:"构建产物",commit:"提交",test:"测试结果",document:"文档"};
-const activityNames:Record<string,string>={work_updated:"状态更新",assignment:"分配",child_created:"新建子工作",artifact:"交付",cancel_executions:"停止执行",execution_resolved:"核实终态",action:"队长决策",no_action:"保持现状",failed:"处理失败",webhook:"Webhook 投递"};
+const activityNames:Record<string,string>={work_updated:"状态更新",assignment:"分配",child_created:"新建子工作",artifact:"交付",cancel_executions:"停止执行",execution_resolved:"核实终态",action:"队长决策",no_action:"保持现状",failed:"处理失败",webhook:"Webhook 投递",scheduled:"定时派发",follow_up_scheduled:"预约跟进",scheduled_follow_up:"定时跟进",follow_up_withdrawn:"撤回跟进"};
 function ReferenceItem({value:r}:{value:Reference}){
   const url=r.kind==="link"&&/^https?:\/\//.test(r.content_or_ref);
   return <div className="item artifact"><Badge tone="artifact-kind">{referenceNames[r.kind]??r.kind}</Badge> <strong>{r.name}</strong><p className="pre">{url?<a href={r.content_or_ref} target="_blank" rel="noreferrer">{r.content_or_ref}</a>:r.content_or_ref}</p></div>;
 }
 
-function WorkDetail({work:w,choices,name,go}:{work:Work;choices:Choice[];name:(id:string)=>string;go:Go}){
+function WorkDetail({work:w,choices,name,go,focusRun}:{focusRun?:string;work:Work;choices:Choice[];name:(id:string)=>string;go:Go}){
   const children=usePage<Work>(`/works/${w.id}/children`);
   const comments=usePage<Comment>(`/works/${w.id}/comments`);
   const activity=usePage<Activity>(`/works/${w.id}/timeline`);
@@ -285,7 +270,7 @@ function WorkDetail({work:w,choices,name,go}:{work:Work;choices:Choice[];name:(i
   const artifacts=usePage<Artifact>(`/works/${w.id}/artifacts`);
   const binding=useData<Binding>(`/works/${w.id}/execution-binding`,!!w.owner_binding_id);
   const {save,error,pending,setError}=useSave();
-  const [all,setAll]=useState(false);
+  const [all,setAll]=useState(!!focusRun);
   const [activityOpen,setActivityOpen]=useState(false);
   const [comment,setComment]=useState<DraftComment>(blankComment);
   const [preview,setPreview]=useState<Preview>();
@@ -293,7 +278,7 @@ function WorkDetail({work:w,choices,name,go}:{work:Work;choices:Choice[];name:(i
   const [editing,setEditing]=useState<Comment>();
   const [editContent,setEditContent]=useState("");
   const [artifact,setArtifact]=useState<Reference>();
-  const [cancel,setCancel]=useState<{work_ids:string[];runs:Run[];preview_revision:string}>();
+  const [cancel,setCancel]=useState<{work_ids:string[];runs:Run[];preview_revision:string;follow_ups?:FollowUp[]}>();
   const [scope,setScope]=useState("self");
   const [cancelOpen,setCancelOpen]=useState(false);
   const [statusPreview,setStatusPreview]=useState<{status:Status;preview:Preview}>();
@@ -317,7 +302,7 @@ function WorkDetail({work:w,choices,name,go}:{work:Work;choices:Choice[];name:(i
     setPropertyStatus(status);
     try{
       const v=await api<Preview>("/works/preview-trigger","POST",{work_id:w.id,status});
-      if(v.targets.some(t=>t.outcome==="enqueued"||t.outcome==="unavailable"))setStatusPreview({status,preview:v});
+      if(needsConsent(v))setStatusPreview({status,preview:v});
       else await updateStatus(status,false,v.preview_revision);
     }catch(e){setError((e as Error).message);setPropertyStatus(undefined);}
   }
@@ -345,6 +330,7 @@ function WorkDetail({work:w,choices,name,go}:{work:Work;choices:Choice[];name:(i
           {w.inputs?.map((r,i)=><ReferenceItem value={r} key={i}/>)}
           {children.data?.length===0&&!w.archived&&<button className="subtle add-child" onClick={()=>go(`works/new/child/${w.id}`)}><Plus size={14}/>添加子 Work</button>}
         </Section>
+        <ScheduleSource work={w}/>
         {w.webhook&&<WebhookSource input={w.webhook} teamName={name(w.webhook.team_id)}/>}
         {!!children.data?.length&&<Section title="子 Work" count={children.data.length} action={!w.archived&&<button onClick={()=>go(`works/new/child/${w.id}`)}><Plus size={14}/>添加</button>}>
           {children.data?.map(c=><button className="work-link" onClick={()=>go(`works/${c.id}`)} key={c.id}><small>{c.identifier}</small><span className="grow">{c.title}</span><Badge tone={c.status}>{states[c.status]}</Badge><small>{name(c.assignee_id)} · {records.filter(r=>r.work_id===c.id&&live(r)).length} 项执行</small></button>)}
@@ -407,9 +393,9 @@ function WorkDetail({work:w,choices,name,go}:{work:Work;choices:Choice[];name:(i
         <Section title="属性" className="properties">
           <label className="property"><span>状态</span><span className="status-picker">
             <StatusIcon tone={propertyStatus??w.status}/><select disabled={pending||w.archived} value={propertyStatus??w.status} onChange={e=>void checkStatus(e.target.value as Status)}>{stateOptions.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></span></label>
-          {statusPreview&&<><PreviewTargets preview={statusPreview.preview}/><div className="actions">
-            <button className="primary" disabled={statusPreview.preview.targets.some(t=>t.outcome==="unavailable")} onClick={()=>void updateStatus(statusPreview.status,false,statusPreview.preview.preview_revision)}>修改并派发</button>
-            <button onClick={()=>void updateStatus(statusPreview.status,true)}>暂不启动</button>
+          {statusPreview&&<><PreviewTargets preview={statusPreview.preview}/><FollowUpImpact items={statusPreview.preview.follow_ups} ending={ending(statusPreview.status)}/><div className="actions">
+            <button className="primary" disabled={statusPreview.preview.targets.some(t=>t.outcome==="unavailable")} onClick={()=>void updateStatus(statusPreview.status,false,statusPreview.preview.preview_revision)}>{willDispatch(statusPreview.preview)?"修改并派发":"确认修改"}</button>
+            {willDispatch(statusPreview.preview)&&<button onClick={()=>void updateStatus(statusPreview.status,true)}>暂不启动</button>}
             <button onClick={()=>{setStatusPreview(undefined);setPropertyStatus(undefined);}}>取消</button>
           </div></>}
           <div className="property"><span>负责人</span><Assignee name={name(w.assignee_id)} kind={w.assignee_type} refUrl={choices.find(c=>c.id===w.assignee_id)?.avatar}/></div>
@@ -418,21 +404,31 @@ function WorkDetail({work:w,choices,name,go}:{work:Work;choices:Choice[];name:(i
           <div className="property"><span>更新时间</span><time dateTime={w.updated_at}>{date(w.updated_at)}</time></div>
           {binding.data?.versions&&<details><summary>执行版本</summary>{Object.entries(binding.data.versions).map(([aid,version])=><p key={aid}>{name(aid)} · <code>{binding.data?.version_numbers?.[aid]?`v${binding.data.version_numbers[aid]}`:version.slice(0,8)}</code></p>)}</details>}
           {!w.archived&&<div className="actions">
-            {w.assignee_id&&<button disabled={pending} onClick={()=>void save(`/works/${w.id}/rerun`,"POST")}><Play size={13}/>启动当前负责人</button>}
+            {w.assignee_id&&<button disabled={pending} onClick={()=>{
+              if(!w.owner_binding_id&&w.follow_up&&!window.confirm("提前派发会暂停跟进「"+w.follow_up.name+"」，确认启动？"))return;
+              void save(`/works/${w.id}/rerun`,"POST");
+            }}><Play size={13}/>启动当前负责人</button>}
             <button disabled={pending} onClick={()=>setCancelOpen(!cancelOpen)}><Square size={12}/>停止相关执行</button>
           </div>}
           {cancelOpen&&<div className="notice">
             <Field label="影响范围"><select value={scope} onChange={e=>{setScope(e.target.value);setCancel(undefined);}}><option value="self">本 Work</option><option value="subtree">本 Work 与子 Work</option></select></Field>
             <button disabled={pending} onClick={()=>void inspectCancel()}>预览停止范围</button>
-            {cancel&&<><p>{cancel.work_ids.length} 项 Work，{cancel.runs.length} 次活跃执行</p><div className="actions">
+            {cancel&&<><p>{cancel.work_ids.length} 项 Work，{cancel.runs.length} 次活跃执行</p><FollowUpImpact items={cancel.follow_ups} stopping/><div className="actions">
               <button className="danger" disabled={pending} onClick={async()=>{if(await save(`/works/${w.id}/cancel-executions`,"POST",{scope,set_work_cancelled:true,expected_revision:w.revision,preview_revision:cancel.preview_revision})){setCancelOpen(false);setCancel(undefined);}}}>取消工作并停止执行</button>
               <button disabled={pending} onClick={async()=>{if(await save(`/works/${w.id}/cancel-executions`,"POST",{scope,expected_revision:w.revision,preview_revision:cancel.preview_revision})){setCancelOpen(false);setCancel(undefined);}}}>仅停止</button>
             </div></>}
           </div>}
-          <button className="subtle archive-action" disabled={pending} onClick={()=>void save(`/works/${w.id}/${w.archived?"restore":"archive"}`,"POST",{expected_revision:w.revision})}><Archive size={14}/>{w.archived?"恢复":"归档"}</button>
+          <button className="subtle archive-action" disabled={pending} onClick={()=>{
+            if(!w.archived&&(w.schedule||w.follow_up)){
+              const warning=[w.follow_up&&"归档会终止跟进「"+w.follow_up.name+"」。",w.schedule&&"归档不改变来源计划。严格模式下未关闭的工作仍会拦截新一期。"].filter(Boolean).join("");
+              if(!window.confirm(warning+"确认归档？"))return;
+            }
+            void save(`/works/${w.id}/${w.archived?"restore":"archive"}`,"POST",{expected_revision:w.revision});
+          }}><Archive size={14}/>{w.archived?"恢复":"归档"}</button>
         </Section>
+        <FollowUpPanel work={w} go={go}/>
         <Section title="执行日志" className="execution-log" count={records.length} action={recentRuns.length>3&&<button onClick={()=>setAll(!all)}>{all?"收起":"查看全部"}</button>}>
-          {[...activeRuns,...(all?recentRuns:recentRuns.slice(0,3))].map(r=><RunRow key={r.id} run={r}/>)}
+          {[...activeRuns,...(all?recentRuns:recentRuns.slice(0,3))].map(r=><RunRow key={r.id} run={r} focus={r.id===focusRun}/>)}
           {!records.length&&<p className="muted">尚无执行</p>}
         </Section>
       </aside>

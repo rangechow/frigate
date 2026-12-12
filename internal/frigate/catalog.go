@@ -134,7 +134,7 @@ func publish(st *State, aid string, expected int) (Version, error) {
 }
 func archiveAgent(st *State, a Agent, archive bool) error {
 	if archive {
-		refs := []string{}
+		refs := scheduleReferences(st, "agent", a.ID)
 		for _, t := range st.Teams {
 			if !t.Archived && memberOf(t, a.ID) {
 				refs = append(refs, t.Name)

@@ -22,6 +22,7 @@ type Target struct {
 	Source    string `json:"source,omitempty"`
 	Outcome   string `json:"outcome"`
 	Reason    string `json:"reason,omitempty"`
+	Warning   string `json:"warning,omitempty"`
 	RunID     string `json:"run_id,omitempty"`
 	binding   Binding
 	thread    string
@@ -290,11 +291,26 @@ func workWrite(st *State, key string, q WorkWrite, actor *Run, dry bool) (any, e
 		return nil, invalid("parent_immutable", "父 Work 在创建后固定")
 	}
 	planned := assignmentTargets(st, prev, w, q)
-	if dry {
-		return map[string]any{"preview_revision": preview(prev, planned), "targets": planned}, nil
-	}
-	if err = ensurePreview(q.Preview, prev, planned); err != nil {
-		return nil, err
+	change, reason := followUpChange(prev, w)
+	if dry || q.Preview != "" {
+		rev := preview(prev, planned)
+		var followUps []FollowUpRef
+		if change != "" {
+			followUps = affectedFollowUps(st, map[string]bool{w.ID: true}, change == "finished")
+			if len(followUps) != 0 {
+				rev = digest([]any{rev, followUps})
+			}
+		}
+		if dry {
+			reply := map[string]any{"preview_revision": rev, "targets": planned}
+			if len(followUps) > 0 {
+				reply["follow_ups"] = followUps
+			}
+			return reply, nil
+		}
+		if q.Preview != rev {
+			return nil, conflict("preview_changed", "执行目标、版本或关联跟进已变化，请重新确认")
+		}
 	}
 	for _, t := range planned {
 		if t.Outcome == "unavailable" {
@@ -311,6 +327,10 @@ func workWrite(st *State, key string, q WorkWrite, actor *Run, dry bool) (any, e
 	w.Revision++
 	w.Updated = now()
 	st.Works[w.ID] = w
+	if change != "" {
+		interruptFollowUps(st, w.ID, change, reason)
+		withdrawQueuedFollowUps(st, w.ID, reason)
+	}
 	activity(st, w.ID, "", "", "work_updated", w.Status)
 	if prev.AssigneeID != w.AssigneeID || prev.AssigneeType != w.AssigneeType {
 		activity(st, w.ID, "", "", "assignment", label(st, w.AssigneeType, w.AssigneeID))
@@ -381,7 +401,11 @@ func enqueue(st *State, w *Work, t *Target, source, cid string, fresh bool) Run 
 	if t.binding.ID == "" {
 		t.binding.Actor, t.binding.AuthScope = st.Principal.ID, st.Principal.Scope
 	}
+	previous := w.Binding
 	b := materialize(st, w, t.binding)
+	if previous != w.Binding && source != followUpTrigger {
+		interruptFollowUps(st, w.ID, "paused", "已提前派发给负责人，请重新确认跟进")
+	}
 	if t.pins != nil && st.Pins[b.ID] == nil {
 		st.Pins[b.ID] = t.pins
 	}
@@ -398,7 +422,9 @@ func enqueue(st *State, w *Work, t *Target, source, cid string, fresh bool) Run 
 		tr.Revision = c.Revision
 	}
 	for _, r := range st.Runs {
-		if !fresh && r.Actor == st.Principal.ID && r.AuthScope == st.Principal.Scope && r.Launcher == t.route && r.Status == "queued" && r.WorkID == w.ID && r.Binding == b.ID && r.AgentID == t.AgentID && r.Thread == t.thread && r.Epoch == w.Epoch && r.RetryOf == "" {
+		// A timed follow-up can be withdrawn on its own. Never merge in
+		// either direction, but keep the same resumable conversation lane.
+		if source != followUpTrigger && r.FollowUp == nil && !fresh && r.Actor == st.Principal.ID && r.AuthScope == st.Principal.Scope && r.Launcher == t.route && r.Status == "queued" && r.WorkID == w.ID && r.Binding == b.ID && r.AgentID == t.AgentID && r.Thread == t.thread && r.Epoch == w.Epoch && r.RetryOf == "" {
 			if cid != "" && !slices.Contains(r.Covered, cid) {
 				r.Covered = append(r.Covered, cid)
 				r.CommentID = cid

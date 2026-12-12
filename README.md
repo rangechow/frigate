@@ -8,7 +8,7 @@ Frigate 是一个可自托管的 AI 智能体协作工作台。你可以在浏�
 | --- | --- |
 | **Agents** | 编写提示词，选择模型、技能和执行环境，在独立会话中测试草稿并发布版本。 |
 | **Teams** | 指定队长和成员职责，查看团队进度，也可以用 [Webhook](docs/team-webhook.md) 接收业务数据并自动派发工作。 |
-| **Works** | 派发工作，在列表或看板中跟进，补充要求、回答提问、查看日志和验收交付物。 |
+| **Works** | 立即派发或[定时安排工作](docs/work-schedules.md)，在列表或看板中跟进，补充要求、回答提问、查看日志和验收交付物。 |
 | **Settings** | 管理模型凭据和工作区，检查运行环境，核对执行结果。 |
 
 ## 🚀 本机演示
@@ -34,6 +34,20 @@ env -u FRIGATE_DATABASE_URL -u FRIGATE_DSH_V2_LAUNCHER \
 4. 在工作详情中查看委派记录和预设的「验证报告」。状态变为 **待验收** 后，点击 **确认完成**。
 
 如果端口已被占用，将命令中的 `8080` 换成空闲端口，并用新端口访问工作台。按 `Ctrl+C` 停止服务。
+
+## 在 Works 安排定时任务
+
+部署配置了管理员时，先登录管理员账号。打开 **Works → 定时任务** 查看和管理所有计划，或从以下入口开始。
+
+| 需求 | 操作 |
+| --- | --- |
+| 周一 09:00 启动一次调研 | 在「新建 Work」选择「指定时间」，到时新建工作。如果今天就要补资料，选择「现在建单，到点启动」 |
+| 每周一至周五派发日报 | 选择「周期重复」，设置时区、负责人和模板。标题可用 `构建日报 {{scheduled_date}}`。每次生成独立编号，分别验收 |
+| 每小时回到当前工作检查进展 | 在工作详情选择「定时跟进本 Work」，填写跟进要求。可选单次，或设置重复规则和结束日期 |
+
+预览后再启用。最短重复间隔为 15 分钟。计划时刻是开始派发的时间，实际启动取决于执行资源。默认有相关活跃执行就跳过本轮周期任务。周期新建还可要求所有前期工作已完成或已取消。暂停计划只阻止未来触发，已入队的执行可从 Work 单独停止。
+
+服务端在浏览器关闭后继续调度。停机恢复时单次最多迟到 1 小时，周期只补发 5 分钟内最近的一期，主动暂停期间不补发。正式部署用 PostgreSQL 保存计划，内存演示重启会清空。自动执行使用 `shared/user`，无法直接跟进其他身份绑定的工作。详见[权限、触发历史与部署说明](docs/work-schedules.md)。
 
 ## 通过 Team Webhook 派发工作
 
@@ -109,6 +123,7 @@ node scripts/verify-webhook.mjs
 
 - **Webhook 负载验收**会启动本机测试进程，使用测试执行器在 60 秒内接收 6,000 条请求，核对 5,700 条过滤记录和 300 条独立 Work。默认使用内存，设置 `FRIGATE_TEST_DATABASE_URL` 时会向该库写入数据，请使用独立的可丢弃空库。
 - **PostgreSQL 测试**会写入数据。要启用这些测试，运行 `go test` 前将 `FRIGATE_TEST_DATABASE_URL` 指向可丢弃的空库。
+- **定时任务验收**运行 `FRIGATE_SCHEDULE_LOAD=1 go test -run '^TestScheduleLoad$' -count=1 -v ./internal/frigate`，测量 100 个计划同时到期的入队延迟。默认使用内存，若指定 `FRIGATE_TEST_DATABASE_URL` 请单独准备一个可丢弃的空库。已构建前后端后，可用 `node scripts/schedule-smoke.cjs` 验证三种场景。需要 Playwright 和 Chromium，可用 `PLAYWRIGHT` 指向 Playwright 模块，`CHROME` 指向浏览器可执行文件。
 - **macOS** 上若遇到 `LC_UUID` 错误，在 `go run`、`go test` 或 `go build` 后添加 `-ldflags=-linkmode=external`。若本机构建的服务签名无效，执行 `codesign --force --sign - bin/frigate` 后重试。
 
 ## 📚 项目文档

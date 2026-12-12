@@ -34,11 +34,14 @@ function App() {
     agents: agents.data?.filter(a=>!a.archived).length,
     teams: activeTeams?.length,
   };
-  const selected = scope==="settings" ? settingsTabs.find(t=>t.key===id)?.label :
+  const selected = scope==="works"&&id==="schedules"?"定时任务":
+    scope==="settings" ? settingsTabs.find(t=>t.key===id)?.label :
     scope==="agents" ? agents.data?.find(a=>a.id===id)?.identity.name :
     scope==="teams" ? teams.data?.find(t=>t.id===id)?.name :
     works.data?.find(w=>w.id===id || w.identifier===id)?.identifier;
-  const leaf = id==="new" ? "新建" : mode==="edit" ? "编辑" : mode==="webhook" ? "Webhook" : undefined;
+  const leaf = scope==="works"&&id==="schedules"?(tail==="edit"?"编辑":tail==="copy"?"复制":mode?"计划详情":undefined):
+    mode==="follow-up"?"定时跟进":mode==="template"||mode==="scheduled"?"新建定时任务":
+    id==="new" ? "新建" : mode==="edit" ? "编辑" : mode==="webhook" ? "Webhook" : undefined;
 
   useEffect(()=>{
     setCompact(localStorage.getItem("frigate-compact-nav")==="true");

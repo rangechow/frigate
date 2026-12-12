@@ -25,9 +25,16 @@ export type WebhookTemplate = {title:string;description:string;acceptance_criter
 export type WebhookInput = WebhookTemplate & {
   team_id:string;receipt_id:string;received_at:string;keywords:string[];encoding:string;body:string;
 };
+export type ScheduleOrigin = {
+  schedule_id:string; name:string; occurrence_id:string; mode:string; timezone:string;
+  action:string; revision:number; scheduled_for_utc:string; dispatched_at:string;
+};
+export type FollowUp = {id:string;name:string;revision:number;state:string;work_id:string;next_fire_at?:string;timezone:string};
 export type Work = {
   environment_ref?:string; directory?:string;
   webhook?: WebhookInput;
+  schedule?: ScheduleOrigin;
+  follow_up?: FollowUp;
   id: string; identifier: string; title: string; description: string; acceptance_criteria: string; status: Status;
   priority: string; assignee_type: string; assignee_id: string; parent_work_id?: string; inputs?: Reference[];
   owner_binding_id?: string; revision: number; archived: boolean; updated_at: string; result_comment_id?: string;
@@ -54,6 +61,7 @@ export type RetryPreview = {
   operations?:{id:string;type:string;object_id:string}[];warning?:string;
 };
 export type Run = {
+  schedule?: ScheduleOrigin;
   id: string; status: string; purpose: string; work_id?: string; agent_id: string; version_no?: number; trigger_type: string;
   retry_of_run_id?: string; error?: string; result?: string; debug_message?: string; cancellation_requested_at?: string;
   execution_observation?: string; execution_instance?: string; created_at: string; config_snapshot: Spec;
@@ -72,7 +80,7 @@ export type Resource = {
 };
 export type TargetScope = {agent_id?:string;agent_name?:string;reason?:string;environment_ref?:string;directory?:string;access?:string;model_ref?:string;environment_source?:string};
 export type Target = TargetScope & {version_no?:number;source?:string;outcome:string;context_ref?:string;members?:TargetScope[]};
-export type Preview = { targets: Target[]; preview_revision: string };
+export type Preview = { targets: Target[]; preview_revision: string; follow_ups?: FollowUp[] };
 export type EventLine = { sequence: number; type: string; payload: unknown; created_at: string };
 export type Page<T> = { items: T[]; next_cursor?: string };
 export const states = {
@@ -81,7 +89,7 @@ export const states = {
 export type Status = keyof typeof states;
 export const priorities: Record<string, string> = { none:"无优先级", low:"低", medium:"中", high:"高", urgent:"紧急" };
 export const bindingTypes: Record<string,string> = { agent:"Agent", team:"Team" };
-export const live = (r: Run) => ["queued","dispatched","running"].includes(r.status);
+export const live = (r: Pick<Run,"status">) => ["queued","dispatched","running"].includes(r.status);
 export const date = (s?: string) => s ? new Intl.DateTimeFormat("zh-CN",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}).format(new Date(s)) : "—";
 export const emptySpec = (): Spec => ({identity:{name:"",description:""},instructions:"",model:{ref:""},memory:{ref:""},execution:{}});
 export function query(params: Record<string, string | undefined>) {
@@ -90,11 +98,12 @@ export function query(params: Record<string, string | undefined>) {
 export class APIError extends Error {
   constructor(message:string, readonly status:number, readonly code?:string){super(message);}
 }
-export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+export const requestKey=()=>globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+export async function api<T>(path: string, method = "GET", body?: unknown, idempotencyKey?:string): Promise<T> {
   const headers: Record<string,string> = {};
   if (method !== "GET") {
     headers["Content-Type"]="application/json";
-    headers["Idempotency-Key"]=globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+    headers["Idempotency-Key"]=idempotencyKey??requestKey();
   }
   const r=await fetch("/api"+path,{method,headers,cache:"no-store",redirect:"error",body:method==="GET"?undefined:JSON.stringify(body??{})});
   if (!r.ok) {

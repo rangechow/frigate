@@ -1,18 +1,20 @@
 "use client";
-import {useEffect, useState} from "react";
+import {useEffect, useRef, useState} from "react";
+import {scheduleTime} from "./schedule-time";
 import {ChevronDown, ShieldQuestion, MessagesSquare} from "lucide-react";
 import {date, type EventLine, type Interaction, live, type Question, type RetryPreview, type Run, useData, useOperator} from "./data";
 import {Avatar, Badge, Banner, Field, Spin, useSave} from "./components";
 
 const triggerLabels:Record<string,string>={
+  scheduled_follow_up:"定时跟进",
   mention:"提及",member_reply:"成员回报",reply:"回复",thread:"继续讨论",assignee:"负责人",assignment:"工作分配",comment:"评论触发",debug:"对话测试",retry:"重试",manual:"手动启动",children_closed:"子工作结束",
 };
 const eventLabels:Record<string,string>={
   ready:"启动器就绪",accepted:"已接收",started:"开始执行",usage:"用量",observation:"状态核对",interaction:"等待操作",interaction_expired:"请求过期",interaction_result:"操作结果",
   session:"会话",text:"输出",diagnostic:"诊断",tool:"工具",terminal:"执行结果",action:"协作操作",action_error:"操作失败",
 };
-export function runLabel(r:Run){
-  if(r.execution_observation==="unknown")return "状态待确认";
+export function runLabel(r:Pick<Run,"status"|"execution_observation"|"cancellation_requested_at"|"interactions">){
+  if(r.execution_observation==="unknown"||r.status==="unknown")return "状态待确认";
   if(r.cancellation_requested_at&&live(r))return "正在停止";
   const waiting=r.interactions?.find(i=>i.status==="pending");
   if(waiting)return waiting.kind==="approval"?"等待审批":"等待回答";
@@ -153,6 +155,11 @@ function Evidence({run:r}:{run:Run}){
   const triggers=plan?.task?.triggers??r.triggers;
   return <div className="run-evidence">
     <small>Run · {r.id}</small>
+    {r.schedule&&<>
+      <a href={"#/works/schedules/"+r.schedule.schedule_id}>{r.schedule.name} · 修订 {r.schedule.revision} ↗</a>
+      <p>计划 {scheduleTime(r.schedule.scheduled_for_utc,r.schedule.timezone)}</p>
+      <p>派发 {scheduleTime(r.schedule.dispatched_at,r.schedule.timezone,true)}</p>
+    </>}
     {r.protocol&&<p>协议 v{r.protocol}{plan?.runtime.profile&&" · "+plan.runtime.profile}</p>}
     {plan&&<>
       <p>计划 · {plan.runtime.model.ref} / {plan.environment.ref} · {plan.environment.access==="write"?"读写":"只读"}</p>
@@ -174,9 +181,11 @@ function Evidence({run:r}:{run:Run}){
   </div>;
 }
 
-export function RunRow({run}:{run:Run}) {
+export function RunRow({run,focus=false}:{run:Run;focus?:boolean}) {
   const me=useOperator().data;
-  const [open,setOpen]=useState(false);
+  const [open,setOpen]=useState(focus);
+  const row=useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(focus)row.current?.scrollIntoView({block:"center"});},[focus]);
   const [events,setEvents]=useState<EventLine[]>([]);
   const [more,setMore]=useState(0);
   const [retry,setRetry]=useState(false);
@@ -184,7 +193,7 @@ export function RunRow({run}:{run:Run}) {
   const cleared=run.transcript_cleared_at;
   const data=useData<{items:EventLine[];next_sequence:number}>(`/runs/${run.id}/events?after_sequence=${more}`,open&&!cleared);
   const unknown=run.execution_observation==="unknown";
-  const retryable=!unknown&&["failed","cancelled"].includes(run.status);
+  const retryable=!unknown&&run.failure_reason!=="follow_up_invalidated"&&["failed","cancelled"].includes(run.status);
   const canRetry=run.protocol!==2||!!me&&me.id===run.principal_id&&me.scope===run.permission_scope;
   const waiting=run.interactions?.filter(x=>x.status==="pending")??[];
   const canResolve=unknown&&me?.can_resolve;
@@ -196,13 +205,13 @@ export function RunRow({run}:{run:Run}) {
     setEvents(old=>[...new Map([...old,...incoming].map(e=>[e.sequence,e])).values()].sort((a,b)=>a.sequence-b.sequence));
   },[data.data,cleared]);
   useEffect(()=>{if(open&&data.data?.items.length===100)setMore(data.data.next_sequence);},[open,data.data]);
-  return <div className="run-row">
+  return <div ref={row} className="run-row">
     <div className="row-line">
       <button type="button" className="run-toggle" aria-expanded={open} onClick={()=>setOpen(!open)}>
         <Avatar name={run.config_snapshot.identity.name} refUrl={run.config_snapshot.identity.avatar_ref}/>
         <span className="run-meta">
           <strong>{run.config_snapshot.identity.name}{run.version_no?` · v${run.version_no}`:""}</strong>
-          <small>{triggerLabels[run.trigger_type]??run.trigger_type} · {date(run.created_at)}</small>
+          <small>{run.schedule&&run.trigger_type==="assignment"?"定时派发":triggerLabels[run.trigger_type]??run.trigger_type} · {date(run.created_at)}</small>
         </span>
         <Badge tone={unknown?"unknown":run.cancellation_requested_at&&live(run)?"stopping":waiting.length?"unknown":run.status}>{runLabel(run)}</Badge>
         <ChevronDown size={15}/>

@@ -4,17 +4,23 @@ import (
 	"encoding/json"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
 func worksPage(st *State, q url.Values, accept func(Work) bool) any {
+	followUps := activeFollowUps(st)
 	ws := things(st.Works, func(w Work) bool {
 		origin := "manual"
 		if w.Webhook != nil {
 			origin = "webhook"
+		} else if w.Schedule != nil {
+			origin = "scheduled"
 		}
 		return accept(w) && (q.Get("archived") == "true" || !w.Archived) &&
 			(q.Get("source") == "" || q.Get("source") == origin) &&
+			(q.Get("schedule_id") == "" || w.Schedule != nil && q.Get("schedule_id") == w.Schedule.ScheduleID) &&
+			(q.Get("has_follow_up") != "true" || followUps[w.ID] != nil) &&
 			(q.Get("status") == "" || q.Get("status") == w.Status) &&
 			(q.Get("priority") == "" || q.Get("priority") == w.Priority) &&
 			(q.Get("assignee_id") == "" || q.Get("assignee_id") == w.AssigneeID) &&
@@ -23,6 +29,7 @@ func worksPage(st *State, q url.Values, accept func(Work) bool) any {
 	// Work lists only need the origin marker. Keep large input snapshots on
 	// the detail endpoint and in the actual execution context.
 	for i, w := range ws {
+		ws[i].FollowUp = followUps[w.ID]
 		if w.Webhook != nil {
 			ws[i].Webhook = &WebhookInput{TeamID: w.Webhook.TeamID, ReceiptID: w.Webhook.ReceiptID, ReceivedAt: w.Webhook.ReceivedAt}
 		}
@@ -86,6 +93,7 @@ func workAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 	if method == "GET" {
 		switch part {
 		case "":
+			w.FollowUp = activeFollowUps(st)[w.ID]
 			return w, nil
 		case "children":
 			return worksPage(st, q, func(c Work) bool { return c.Parent == w.ID }), nil
@@ -204,6 +212,9 @@ func workAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 		w.Revision++
 		w.Updated = now()
 		st.Works[w.ID] = w
+		if w.Archived {
+			interruptFollowUps(st, w.ID, "finished", "目标 Work 已归档")
+		}
 		return w, nil
 	}
 	return nil, missing()
@@ -241,7 +252,12 @@ func cancelWorks(st *State, w Work, q cancelWrite) (any, error) {
 			rows = append(rows, r)
 		}
 	}
-	slices.SortFunc(rows, func(a, b Run) int { return a.Created.Compare(b.Created) })
+	slices.SortFunc(rows, func(a, b Run) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	candidates := []Target{}
 	for _, r := range rows {
 		candidates = append(candidates, Target{Context: r.ID, Source: r.Status, Reason: r.Observation})
@@ -249,9 +265,14 @@ func cancelWorks(st *State, w Work, q cancelWrite) (any, error) {
 	for _, wid := range ids {
 		candidates = append(candidates, Target{Context: wid})
 	}
+	// The same scope preview covers both "stop" and "cancel and stop".
+	followUps := affectedFollowUps(st, scope, true)
 	rev := preview(w, candidates)
+	if len(followUps) > 0 {
+		rev = digest([]any{rev, followUps})
+	}
 	if !q.Dry {
-		if q.Preview != "" && q.Preview != rev {
+		if (q.Preview != "" || len(followUps) > 0) && q.Preview != rev {
 			return nil, conflict("preview_changed", "相关执行已变化，请重新确认")
 		}
 		for _, wid := range ids {
@@ -265,12 +286,19 @@ func cancelWorks(st *State, w Work, q cancelWrite) (any, error) {
 			st.Works[wid] = obj
 			activity(st, wid, "", "", "cancel_executions", obj.Status)
 		}
+		for _, ref := range followUps {
+			if q.SetStatus {
+				transitionSchedule(st, st.Schedules[ref.ID], "finished", "已取消目标工作及相关执行", now())
+			} else if ref.State == "active" {
+				transitionSchedule(st, st.Schedules[ref.ID], "paused", "已停止相关执行，请重新确认跟进", now())
+			}
+		}
 		for i := range rows {
 			stopExecution(st, &rows[i], st.Principal.ID)
 			st.Runs[rows[i].ID] = rows[i]
 		}
 	}
-	return map[string]any{"work_ids": ids, "runs": rows, "preview_revision": rev, "dry_run": q.Dry}, nil
+	return map[string]any{"work_ids": ids, "runs": rows, "follow_ups": followUps, "preview_revision": rev, "dry_run": q.Dry}, nil
 }
 func runAPI(st *State, method string, p []string, raw json.RawMessage) (any, error) {
 	r, ok := st.Runs[pathPart(p, 1)]
@@ -314,6 +342,7 @@ func runAPI(st *State, method string, p []string, raw json.RawMessage) (any, err
 		r.Error = q.Reason
 		r.Reason = "operator_confirmed"
 		r.ResolvedBy = st.Principal.ID
+		recordScheduleResult(st, r)
 		delete(st.Occupied, r.ID)
 		r.Observation = ""
 		closeInteractions(st, &r)

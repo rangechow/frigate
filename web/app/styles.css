@@ -705,3 +705,65 @@ textarea.prompt {font-size:13px;line-height:1.75;min-height:216px;background:#f8
   .hook-save {bottom:6px;padding:10px}
   .hook-edit .toolbar input {flex-basis:100%}
 }
+
+/* Work schedules */
+.follow-mark {color:#08775d;margin-left:5px;vertical-align:-2px}
+.schedule-form {min-width:0;margin:0;padding:0;border:0}
+.schedule-form .two {row-gap:0}
+.schedule-form .two .field {margin-bottom:11px}
+.schedule-form .two input {min-width:0;width:100%}
+.schedule-layout.split {grid-template-columns:minmax(0,1.6fr) minmax(310px,1fr)}
+.schedule-days {display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.schedule-days button {flex:1;white-space:nowrap;padding-inline:6px}
+.schedule-days button[aria-pressed=true] {background:var(--accent-bg);border-color:var(--accent-line);color:var(--accent-dark)}
+.schedule-hint {font-size:12px;padding-left:3px;overflow-wrap:anywhere}
+.schedule-policy {border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
+.schedule-policy .field {margin-bottom:6px}
+.schedule-submit .inline {margin-bottom:8px}
+.schedule-proof {margin-bottom:14px;font-size:13px}
+.schedule-proof p.pre,.schedule-config p.pre {margin-top:5px}
+.schedule-proof ol {margin:5px 0;padding-left:20px;line-height:1.8}
+.schedule-proof li:first-of-type {font-weight:600;color:var(--accent-dark)}
+.schedule-proof time,.schedule-row time,.schedule-history time {font-size:12px;font-variant-numeric:tabular-nums}
+.schedule-impact {padding:9px 10px}
+.schedule-impact>div {margin-top:5px}
+.schedule-impact small,.schedule-linked small {display:block}
+.schedule-stats {font-size:13px;color:var(--muted);gap:9px 18px;margin-bottom:14px}
+.schedule-stats button {margin-left:auto}
+.schedule-stats strong {font-variant-numeric:tabular-nums;color:var(--ink)}
+.schedule-stats .danger strong {color:inherit}
+.schedule-row {
+  display:grid;width:100%;gap:14px;align-items:center;text-align:left;padding:13px 18px;
+  grid-template-columns:minmax(150px,1.4fr) minmax(94px,.7fr) 75px minmax(145px,1fr) minmax(118px,1fr) 15px;
+  font-size:13px;font-weight:450;color:var(--ink);overflow-wrap:anywhere;
+}
+button.schedule-row {box-shadow:none;border:0;border-radius:0;border-top:1px solid var(--line)}
+.schedule-row-head {padding-block:10px;font-size:12px;background:#ebf1fb;color:#586e8b}
+.schedule-summary {display:grid;gap:4px}
+.schedule-summary strong {font-size:14px}
+.schedule-summary small {white-space:normal}
+.schedule-history {display:grid;gap:7px;font-size:13px;overflow-wrap:anywhere}
+.schedule-history time {color:var(--muted)}
+.schedule-pages {justify-content:flex-end;margin-top:13px}
+.schedule-config {font-size:13px}
+.schedule-linked {display:flex;align-items:center;gap:7px;margin-top:6px;flex-wrap:wrap;font-size:13px;border-top:1px solid var(--line);padding:9px 0}
+.schedule-linked:hover {color:var(--accent-dark);background:var(--hover)}
+.schedule-linked+.muted {margin-top:8px}
+@media(max-width:1100px) {
+  .schedule-row {grid-template-columns:minmax(128px,1.25fr) minmax(80px,.8fr) 70px minmax(108px,1fr) minmax(95px,1fr);gap:8px;padding-inline:13px}
+  .schedule-row .row-chevron {display:none}
+}
+@media(max-width:760px) {
+  .schedule-layout.split {grid-template-columns:minmax(0,1fr)}
+  .schedule-row-head {display:none}
+  .schedule-row {grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+  .schedule-row>.schedule-summary:first-child {grid-column:1/-1}
+  .schedule-row>.schedule-summary:nth-child(4)::before {content:"下次派发";font-size:12px;color:var(--muted)}
+  .schedule-row>.schedule-summary:nth-child(5)::before {content:"最近结果";font-size:12px;color:var(--muted)}
+  .schedule-stats {font-size:12px;gap:8px}
+  .schedule-form .two input {max-width:100%}
+}
+@media(max-width:540px) {
+  .toolbar:has(.segmented button:nth-child(3)) .search-box {flex:1 0 100%}
+  .toolbar:has(.segmented button:nth-child(3)) .segmented {flex-wrap:wrap}
+}

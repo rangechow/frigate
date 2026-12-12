@@ -44,6 +44,7 @@ type Server struct {
 	mu             sync.Mutex
 	watchers       map[chan struct{}]struct{}
 	hookNow        func() time.Time
+	scheduleNow    func() time.Time
 	hookQueueLimit int
 	hookBatch      webhookBatcher[HookRecord]
 	hookIntake     webhookBatcher[*hookRequest]
@@ -185,7 +186,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorReply(w, forbidden())
 		return
 	}
-	read := r.Method == "GET" || strings.HasSuffix(r.URL.Path, "/preview-trigger") || strings.HasSuffix(r.URL.Path, "/trigger-preview")
+	receiptPath := r.URL.Path
+	if path[0] == "work-schedules" {
+		// Use the same canonical path as route matching for previews and retries.
+		receiptPath = "/api/" + strings.Join(path, "/")
+	}
+	read := r.Method == "GET" || strings.HasSuffix(receiptPath, "/preview-trigger") || strings.HasSuffix(receiptPath, "/trigger-preview")
 	var raw json.RawMessage
 	if r.Method != "GET" {
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -216,6 +222,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if path[0] == "me" || path[0] == "auth" {
 		s.authAPI(w, r, principal, path, raw)
 		return
+	}
+	if path[0] == "work-schedules" {
+		// Verify permissions before replaying an idempotent management response.
+		if r.Method != "GET" && !s.automationManager(principal) {
+			errorReply(w, forbidden())
+			return
+		}
+		if r.Method == "GET" && len(path) == 3 && among(path[2], "occurrences", "changes") {
+			s.scheduleHistory(w, r, path, principal)
+			return
+		}
+		if !read && norm(r.Header.Get("Idempotency-Key")) == "" {
+			errorReply(w, invalid("idempotency_key_required", "请提供本次确认的幂等键"))
+			return
+		}
 	}
 	if path[0] == "teams" && pathPart(path, 2) == "webhook" {
 		// Rotation responses contain a one-time credential. Never cache them in Receipts.
@@ -282,7 +303,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return invalid("invalid_idempotency_key", "幂等键过长")
 		}
 		if key != "" && !read {
-			key = principal.ID + ":" + principal.Scope + ":" + r.Method + ":" + r.URL.Path + ":" + key
+			key = principal.ID + ":" + principal.Scope + ":" + r.Method + ":" + receiptPath + ":" + key
 		} else {
 			key = ""
 		}
@@ -367,6 +388,8 @@ func (s *Server) route(st *State, method string, path []string, q url.Values, ra
 		return nil, missing()
 	}
 	switch path[0] {
+	case "work-schedules":
+		return s.scheduleAPI(st, method, path, q, raw)
 	case "settings":
 		return s.settingsAPI(st, method, path, q, raw)
 	case "agents":

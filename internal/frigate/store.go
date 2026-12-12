@@ -28,6 +28,9 @@ func (s *State) event(run, kind string, payload any) {
 // Store groups domain mutations in one transaction. v1 serializes the
 // workspace aggregate, while the append-only transcript has its own table.
 type Store interface {
+	hasScheduleSlot(context.Context, string, time.Time) (bool, error)
+	ScheduleHistory(ctx context.Context, scheduleID, kind, outcome, occurrenceID, cursor string, limit int) (ScheduleHistoryPage, error)
+	PruneSchedules(context.Context, time.Time) error
 	webhookRoute(key string) (hookRoute, bool)
 	RecordWebhooks(context.Context, []HookRecord) error
 	WebhookRecords(context.Context, string, string, string, int) (HookRecords, map[string]int64, error)
@@ -61,7 +64,7 @@ func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
   );
   CREATE INDEX IF NOT EXISTS frigate_run_event_read_idx ON frigate_run_event(run_id,sequence);
   INSERT INTO frigate_workspace(id,body) VALUES ('default','{}') ON CONFLICT DO NOTHING;
- `+webhookSchema)
+ `+webhookSchema+scheduleSchema)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -130,6 +133,7 @@ func (p *Postgres) Update(ctx context.Context, f func(*State) error) error {
 	var before, next []byte
 	var events []pendingEvent
 	var records []HookRecord
+	var schedules []ScheduleRecord
 	var routes map[string]hookRoute
 	var purged []string
 	err = readState(data, func(st *State) error {
@@ -143,6 +147,7 @@ func (p *Postgres) Update(ctx context.Context, f func(*State) error) error {
 		next, err = json.Marshal(st)
 		events = st.PendingEvents
 		records = st.HookRecords
+		schedules = st.ScheduleRecords
 		routes = buildHookRoutes(st)
 		purged = st.PruneEvents
 		return err
@@ -171,6 +176,11 @@ func (p *Postgres) Update(ctx context.Context, f func(*State) error) error {
 	}
 	if len(records) > 0 {
 		if err := putWebhookRecords(ctx, tx, records); err != nil {
+			return err
+		}
+	}
+	if len(schedules) > 0 {
+		if err := putScheduleRecords(ctx, tx, schedules); err != nil {
 			return err
 		}
 	}
@@ -228,10 +238,11 @@ func (p *Postgres) DeleteEvents(ctx context.Context, runs []string) error {
 // MemoryStore is used by the deterministic integration tests and local demo.
 type MemoryStore struct {
 	hookIndex
-	hookLog hookLog
-	mu      sync.Mutex
-	state   []byte
-	events  map[string][]Event
+	hookLog   hookLog
+	schedules scheduleLog
+	mu        sync.Mutex
+	state     []byte
+	events    map[string][]Event
 }
 
 func NewMemoryStore() *MemoryStore { return &MemoryStore{events: map[string][]Event{}} }
@@ -255,11 +266,16 @@ func (m *MemoryStore) Update(ctx context.Context, f func(*State) error) error {
 		}
 		data, err := json.Marshal(s)
 		if err == nil {
+			pending, err := m.schedules.prepare(s.ScheduleRecords)
+			if err != nil {
+				return err
+			}
 			if len(s.HookRecords) > 0 {
 				if err := m.RecordWebhooks(ctx, s.HookRecords); err != nil {
 					return err
 				}
 			}
+			m.schedules.commit(pending)
 			m.state = data
 			m.hookIndex.mu.Lock()
 			m.routes = buildHookRoutes(s)

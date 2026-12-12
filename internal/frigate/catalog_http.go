@@ -229,6 +229,9 @@ func teamAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 		}
 		t.Members = slices.DeleteFunc(t.Members, func(m Member) bool { return m.AgentID == sub })
 	case method == "POST" && part == "archive":
+		if refs := scheduleReferences(st, "team", t.ID); len(refs) > 0 {
+			return nil, &problem{Code: "team_in_use", Message: "请先暂停或改派引用该 Team 的定时任务", Details: refs, Status: 409}
+		}
 		for _, w := range st.Works {
 			if !w.Archived && !closed(w) && w.AssigneeType == "team" && w.AssigneeID == t.ID {
 				return nil, conflict("team_in_use", "请先处理 Team 的未完成工作")

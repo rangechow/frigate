@@ -114,12 +114,13 @@ type Selection struct {
 	Mapping     string            `json:"mapping_fingerprint"`
 }
 type Trigger struct {
-	Type        string `json:"type"`
-	Source      string `json:"source"`
-	CommentID   string `json:"comment_id,omitempty"`
-	SourceRunID string `json:"source_run_id,omitempty"`
-	Revision    int    `json:"revision,omitempty"`
-	Content     string `json:"content,omitempty"`
+	OccurrenceID string `json:"occurrence_id,omitempty"`
+	Type         string `json:"type"`
+	Source       string `json:"source"`
+	CommentID    string `json:"comment_id,omitempty"`
+	SourceRunID  string `json:"source_run_id,omitempty"`
+	Revision     int    `json:"revision,omitempty"`
+	Content      string `json:"content,omitempty"`
 }
 type PlanAgent struct {
 	ID        string `json:"id"`

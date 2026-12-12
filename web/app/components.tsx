@@ -1,6 +1,6 @@
 "use client";
 import {
-  Activity, Archive, ArrowLeft, Bot, CircleCheck, FileText, UsersRound,
+  Activity, Archive, ArrowLeft, Bot, CalendarClock, CircleCheck, FileText, UsersRound,
   History, Layers3, Search, Settings2, Sparkles, Terminal, Webhook, X, type LucideIcon,
 } from "lucide-react";
 import { Avatar, Badge, EmptyIcon } from "./visuals";
@@ -85,6 +85,8 @@ const sectionIcons:Record<string,LucideIcon>={
   "基本信息":FileText,"分配":UsersRound,"输入与资料":Layers3,
   "接收地址":Webhook,"过滤与触发":Settings2,"Work 模板":FileText,"测试过滤":Terminal,
   "接收概览":Activity,"投递记录":History,"Webhook 投递":Webhook,
+  "定时跟进":CalendarClock,"定时派发":CalendarClock,"派发计划":CalendarClock,"计划预览":CalendarClock,
+  "触发历史":History,"变更记录":History,"跟进要求":FileText,"派发规则":Settings2,
 };
 export function Section({title,children,action,count,className=""}:{
   title:string;children:React.ReactNode;action?:React.ReactNode;count?:number;className?:string;
@@ -123,7 +125,7 @@ export function PreviewTargets({preview,selected,suppress,onSuppress,onSelect}:{
   if(!preview)return null;
   return <div className="preview" aria-label="派发预览">{preview.targets.map((t,i)=>{
     const agent=t.agent_id;
-    const reason=t.source && ({assignment:"分配工作",mention:"提及",reply:"回复",thread:"继续讨论",assignee:"负责人"} as Record<string,string>)[t.source];
+    const reason=t.source && ({assignment:"分配工作",mention:"提及",reply:"回复",thread:"继续讨论",assignee:"负责人",scheduled_follow_up:"定时跟进"} as Record<string,string>)[t.source];
     return <div key={i} className="preview-row">
       {agent&&onSuppress&&t.outcome!=="unavailable"&&<input type="checkbox" aria-label={`触发 ${t.agent_name??agent}`} checked={!suppress?.includes(agent)} onChange={e=>onSuppress(e.target.checked?suppress?.filter(x=>x!==agent)??[]:[...(suppress??[]),agent])}/>}
       {t.agent_name&&<Avatar name={t.agent_name} small/>}
