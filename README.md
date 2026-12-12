@@ -128,6 +128,7 @@ node scripts/verify-webhook.mjs
 
 ## 📚 项目文档
 
+- [从源码安装到独立目录（需求评审稿，尚未实现）](docs/installation.md)
 - [Runtime 安装与资源映射](runtime/README.md) · [本地与部署验收](docs/dsh-acceptance.md)
 - [产品需求](docs/prd.md) · [技术设计](docs/technical-design.md) · [DSH 集成设计](docs/dsh-integration.md) · [实施计划](docs/implementation-plan.md)
 - [版本与变更日志维护约定](AGENTS.md)
