@@ -8,13 +8,26 @@ import (
 // Principal is populated by the HTTP boundary. Only the identity and resource
 // scope follow an execution. A process never inherits browser privileges.
 type Principal struct {
-	ID           string `json:"id"`
-	Scope        string `json:"scope"`
-	Admin        bool   `json:"admin"`
-	CanManage    bool   `json:"can_manage"`
-	CanApprove   bool   `json:"can_approve"`
-	CanResolve   bool   `json:"can_resolve"`
-	LoginEnabled bool   `json:"login_enabled"`
+	AuthVersion    string `json:"auth_version"`
+	Name           string `json:"name"`
+	Username       string `json:"username,omitempty"`
+	Source         string `json:"source"`
+	Mode           string `json:"mode"`
+	Role           string `json:"role"`
+	LoggedIn       bool   `json:"logged_in"`
+	CanWrite       bool   `json:"can_write"`
+	CanAutomate    bool   `json:"can_automate"`
+	CanControl     bool   `json:"can_control"`
+	Initialized    bool   `json:"initialized"`
+	AccessRevision int    `json:"access_revision"`
+	SetupMethod    string `json:"setup_method"`
+	ID             string `json:"id"`
+	Scope          string `json:"scope"`
+	Admin          bool   `json:"admin"`
+	CanManage      bool   `json:"can_manage"`
+	CanApprove     bool   `json:"can_approve"`
+	CanResolve     bool   `json:"can_resolve"`
+	LoginEnabled   bool   `json:"login_enabled"`
 }
 
 // Deployment is immutable after startup. It is never part of the workspace.

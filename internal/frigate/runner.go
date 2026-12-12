@@ -283,6 +283,10 @@ func (s *Scheduler) step(ctx context.Context) error {
 		total := 0
 		queue := []Run{}
 		for _, r := range st.Runs {
+			if active(r) && r.CancelRequested == nil && !canExecute(st, s.Deployment, runPrincipal(r)) {
+				revokeRun(st, &r, "scheduler")
+				changed = true
+			}
 			if r.Status == "queued" {
 				queue = append(queue, r)
 				continue
@@ -428,7 +432,11 @@ func priority(p string) int {
 	return 0
 }
 func lane(r Run) string {
-	return digest([]string{r.WorkID, r.DebugID, r.AgentID, r.Binding, r.Thread, r.Actor, r.AuthScope})
+	parts := []string{r.WorkID, r.DebugID, r.AgentID, r.Binding, r.Thread, r.Actor, r.AuthScope}
+	if r.AuthVersion != "" {
+		parts = append(parts, r.AuthVersion)
+	}
+	return digest(parts)
 }
 func makeInput(st *State, r Run) RunInput {
 	if old, ok := st.Runs[r.RetryOf]; ok && old.Input != nil {
@@ -507,7 +515,13 @@ func (s *Scheduler) execute(ctx context.Context, r Run, cancel context.CancelFun
 			return errNotStarted
 		}
 		current := st.Runs[r.ID]
-		if current.Instance != r.Instance || current.CancelRequested != nil || ctx.Err() != nil {
+		if current.Instance != r.Instance || current.Status != "dispatched" || current.CancelRequested != nil || ctx.Err() != nil ||
+			!canExecute(st, s.Deployment, runPrincipal(current)) {
+			skip = true
+			return nil
+		}
+		if v1RunScope(st, current) != nil {
+			revokeRun(st, &current, "scheduler")
 			skip = true
 			return nil
 		}
@@ -551,9 +565,10 @@ func (s *Scheduler) execute(ctx context.Context, r Run, cancel context.CancelFun
 			var actionResult any
 			actionErr := s.Store.Update(op, func(st *State) error {
 				s.Deployment.Prepare(st)
-				st.Principal = Principal{ID: r.Actor, Scope: r.AuthScope}
 				current := st.Runs[r.ID]
-				if current.Instance != r.Instance || current.Status != "running" {
+				st.Principal = runPrincipal(current)
+				if current.Instance != r.Instance || current.Status != "running" || current.Observation != "" ||
+					!canExecute(st, s.Deployment, st.Principal) {
 					return forbidden()
 				}
 				var err error
@@ -601,6 +616,7 @@ func (s *Scheduler) finish(r Run, terminal Frame, execErr error) {
 		if cur.Instance != r.Instance || !active(cur) {
 			return nil
 		}
+		revoked := cur.Reason == authorizationRevoked
 		if execErr != nil {
 			cur.Error = execErr.Error()
 			if errors.Is(execErr, errNotStarted) {
@@ -622,13 +638,19 @@ func (s *Scheduler) finish(r Run, terminal Frame, execErr error) {
 				cur.Session = terminal.Session
 			}
 		}
+		if revoked {
+			cur.Reason = authorizationRevoked
+			if cur.Error == "" {
+				cur.Error = "人员权限已变更"
+			}
+		}
 		if !active(cur) {
 			recordScheduleResult(st, cur)
 			end := now()
 			cur.Ended = &end
 			st.event(cur.ID, "terminal", map[string]any{"type": cur.Status, "error": cur.Error, "result": cur.Result, "code": cur.Reason})
 			delete(st.Occupied, cur.ID)
-			if cur.Protocol == 2 && cur.Status == "completed" && cur.Session != "" && cur.RetryOf == "" {
+			if !revoked && cur.Protocol == 2 && cur.Status == "completed" && cur.Session != "" && cur.RetryOf == "" {
 				st.Sessions[sessionKey(cur)] = SessionRecord{ID: cur.Session, DebugID: cur.DebugID, Fingerprint: cur.Fingerprint, LastRun: cur.ID, Updated: end}
 			}
 		} else {
@@ -657,6 +679,9 @@ func (s *Scheduler) finish(r Run, terminal Frame, execErr error) {
 	}
 }
 func rollbackWork(st *State, r Run) {
+	if r.Reason == authorizationRevoked {
+		return
+	}
 	w := st.Works[r.WorkID]
 	if w.Status != "in_progress" || w.Binding != r.Binding || w.Epoch != r.Epoch {
 		return
@@ -698,6 +723,9 @@ func stopExecution(st *State, r *Run, by string) {
 	}
 }
 func retryRun(st *State, old Run) (Run, error) {
+	if !canRetryActor(st, old) {
+		return Run{}, &problem{Code: "forbidden", Status: 403, Message: "原执行身份或权限不匹配，请在当前工作中重新派发"}
+	}
 	if old.Observation == "unknown" {
 		return Run{}, conflict("execution_state_unknown", "请先核对原执行结果")
 	}
@@ -713,10 +741,12 @@ func retryRun(st *State, old Run) (Run, error) {
 	if w := st.Works[old.WorkID]; w.Archived {
 		return Run{}, conflict("work_archived", "Work 已归档")
 	}
-	if old.FollowUp != nil {
-		if old.Actor != st.Principal.ID || old.AuthScope != st.Principal.Scope {
-			return Run{}, forbidden()
+	if old.Protocol != 2 {
+		if err := v1RunScope(st, old); err != nil {
+			return Run{}, err
 		}
+	}
+	if old.FollowUp != nil {
 		if err := validateFollowUpRun(st, old); err != nil {
 			return Run{}, err
 		}
@@ -732,15 +762,14 @@ func retryRun(st *State, old Run) (Run, error) {
 		if err := validatePin(st, old.Plan.Selection, old.Config); err != nil {
 			return Run{}, err
 		}
-		if old.Actor != st.Principal.ID || old.AuthScope != st.Principal.Scope {
-			return Run{}, forbidden()
-		}
 		plan := *old.Plan
 		plan.Instance = ""
 		plan.Session = PlanSession{Mode: "new"}
 		r.Plan = &plan
 	}
 	r.ID = id()
+	r.ActorName = actorName(st)
+	r.CanRetry = nil
 	if r.Plan != nil {
 		r.Plan.RunID = r.ID
 	}

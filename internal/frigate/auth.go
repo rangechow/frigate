@@ -184,6 +184,15 @@ func (s *Server) authAPI(w http.ResponseWriter, r *http.Request, p Principal, pa
 }
 
 func routeAllowed(p Principal, path []string, method string) bool {
+	if p.Scope == "viewer" && method != "GET" {
+		return false
+	}
+	if p.Mode == "managed" && path[0] == "work-schedules" && pathPart(path, 1) == "control" && !p.Admin {
+		return false
+	}
+	if path[0] == "settings" && len(path) == 2 && method == "GET" && path[1] == "summary" {
+		return p.Mode != "legacy" || p.Admin
+	}
 	if path[0] == "settings" {
 		if len(path) == 2 && path[1] == "unknown-runs" && method == "GET" {
 			return p.CanResolve

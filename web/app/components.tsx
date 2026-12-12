@@ -7,9 +7,23 @@ import { Avatar, Badge, EmptyIcon } from "./visuals";
 export { Avatar, Badge } from "./visuals";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Preview, TargetScope } from "./data";
+import { api, Preview, TargetScope, useAccess } from "./data";
 
 export type Go = (path: string)=>void;
+export const developerRequired="需要开发者或管理员权限";
+export function WriteButton({disabled,title,...props}:React.ComponentProps<"button">){
+  const {readOnly}=useAccess();
+  return <button {...props} disabled={readOnly||disabled} title={readOnly?developerRequired:title}/>;
+}
+export function ReadOnlyNotice({back,label}:{back:string;label:string}){
+  return <p className="notice">当前为只读模式，{developerRequired}。<a href={"#/"+back}>返回{label}</a></p>;
+}
+export function Authors({value}:{value:{created_by?:string;updated_by?:string}}){
+  return <>
+    {value.created_by&&<div className="property"><span>创建人</span><span>{value.created_by}</span></div>}
+    {value.updated_by&&<div className="property"><span>最后修改人</span><span>{value.updated_by}</span></div>}
+  </>;
+}
 export function useSave() {
   const client=useQueryClient();
   const [error,setError]=useState("");
@@ -79,7 +93,7 @@ export function Field({label,children}:{label:string;children:React.ReactNode}){
 
 const sectionIcons:Record<string,LucideIcon>={
   "工作目标":FileText,"工作内容":FileText,"子 Work":Layers3,"结果与产物":CircleCheck,"协作时间线":History,
-  "属性":Settings2,"执行日志":Terminal,"执行记录":Terminal,"发布版本":History,"能力与状态":Sparkles,
+  "属性":Settings2,"执行日志":Terminal,"执行记录":Terminal,"发布版本":History,"版本比较":History,"能力与状态":Sparkles,
   "所属 Team":UsersRound,"成员与职责":UsersRound,"团队 Work":Layers3,"团队指令":FileText,"队长活动":Activity,
   "身份与 Prompt":Bot,"能力配置":Settings2,"对话测试":Terminal,"队长与成员":UsersRound,
   "基本信息":FileText,"分配":UsersRound,"输入与资料":Layers3,

@@ -12,6 +12,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { checkAdministrator } from './installation/check.mjs'
 
 const repo = resolve(import.meta.dirname, '..')
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'frigate-install-test-')))
@@ -26,6 +27,7 @@ const read = path => readFileSync(path, 'utf8')
 const releases = () => readdirSync(join(prefix, 'releases')).sort()
 const manifest = () => JSON.parse(read(join(current, 'manifest.json')))
 const database = process.env.FRIGATE_TEST_DATABASE_URL?.trim()
+const credentials = { username: 'install-test', password: randomUUID() }
 const fake = randomUUID()
 const stale = {
   FRIGATE_WEB_ROOT: join(source, 'web/out'),
@@ -56,7 +58,7 @@ function install(options = [], fail = false, target = prefix) {
   return run(installer, ['--prefix', target, ...options], { ...buildEnv, ...traps }, fail)
 }
 
-async function withServer(test) {
+async function withServer(initialize, test, recoveryPassword) {
   const probe = createServer()
   probe.listen(0, '127.0.0.1')
   await once(probe, 'listening')
@@ -72,10 +74,14 @@ async function withServer(test) {
     method: body ? 'POST' : 'GET', body: JSON.stringify(body),
   })
   async function api(path, body) {
+    if (body) headers['Idempotency-Key'] = randomUUID()
+    else delete headers['Idempotency-Key']
     const res = await get('/api/' + path, body)
     assert(res.ok, path + ' HTTP ' + res.status)
     if (res.headers.has('set-cookie')) headers.Cookie = res.headers.get('set-cookie').split(';')[0]
-    return res.json()
+    const result = await res.json()
+    if (path === 'me') headers['X-Frigate-Authorization-Version'] = result.auth_version
+    return result
   }
   try {
     for (let i = 0; ; i++) {
@@ -83,7 +89,19 @@ async function withServer(test) {
       if ((await get('/healthz').catch(() => null))?.ok) break
       await sleep(100)
     }
-    assert.equal((await api('auth/login', { password })).protocol, 2)
+    if (recoveryPassword) {
+      const me = await api('me')
+      assert.equal(me.role, 'viewer')
+      const restored = { username: credentials.username, password: recoveryPassword }
+      assert.equal((await get('/api/auth/login', credentials)).status, 401)
+      assert.equal((await api('auth/login', restored)).must_change, true)
+      credentials.password = randomUUID()
+      await api('auth/login', { ...restored, new_password: credentials.password })
+      assert.equal((await api('me')).role, 'admin')
+      assert((await api('people/audit')).items.some(row => row.action === '恢复管理员'))
+    } else {
+      await checkAdministrator(api, password, credentials, initialize)
+    }
     assert.equal(await (await get('/')).text(), read(join(current, 'web/out/index.html')))
     await test(api)
   } finally {
@@ -189,7 +207,7 @@ try {
   assert.match(install([], true), /--upgrade/)
   assert.equal(realpathSync(current), first)
   let agent
-  if (database) await withServer(async api => {
+  if (database) await withServer(true, async api => {
     agent = await api('agents', { spec: { identity: { name: title } } })
     assert(agent.id)
     install(['--upgrade'], true)
@@ -213,8 +231,17 @@ try {
   assert(!existsSync(traps.FRIGATE_DSH_HOME))
   console.log('PASS 移走源码后独立自检，忽略旧路径及业务环境')
   if (database) {
-    await withServer(async api => assert.equal((await api('agents/' + agent.id)).identity.name, title))
+    await withServer(false, async api => assert.equal((await api('agents/' + agent.id)).identity.name, title))
     console.log('PASS 运行中拒绝升级，停服升级后重启并读回 PostgreSQL 中的 Agent')
+    const recovered = spawnSync(launcher, ['recover-admin', credentials.username], {
+      cwd: root, env: { ...runEnv, FRIGATE_DATABASE_URL: database, FRIGATE_ADMIN_PASSWORD: randomUUID() },
+      timeout: 15000, encoding: 'utf8',
+    })
+    assert.equal(recovered.status, 0, '停服恢复管理员失败')
+    const temporary = recovered.stdout.match(/[a-f0-9]{32}\s*$/)?.[0].trim()
+    assert(temporary, '未生成恢复临时密码')
+    await withServer(false, async api => assert.equal((await api('agents/' + agent.id)).identity.name, title), temporary)
+    console.log('PASS 安装入口恢复管理员、临时密码激活、操作记录与原数据保留')
   } else {
     console.log('SKIP PostgreSQL 重启验证，未指定 FRIGATE_TEST_DATABASE_URL')
   }

@@ -30,6 +30,8 @@ function localClient(port, password, signal) {
   const headers = { 'Content-Type': 'application/json' }
   return async (path, data) => {
     const method = data ? 'POST' : 'GET'
+    if (data) headers['Idempotency-Key'] = randomUUID()
+    else delete headers['Idempotency-Key']
     const response = await new Promise((resolve, reject) => {
       const req = request({ host, port, path, method, headers, agent: false, signal, auth: 'check:' + password }, resolve)
       req.on('error', reject)
@@ -41,7 +43,34 @@ function localClient(port, password, signal) {
     }
     const cookie = response.headers['set-cookie']?.[0]
     if (cookie) headers.Cookie = cookie.split(';')[0]
+    if (path === '/api/me') headers['X-Frigate-Authorization-Version'] = JSON.parse(body).auth_version
     return body
+  }
+}
+
+// Only used with an isolated in-memory server or the disposable installation
+// test database. A restart must use the account created on the first run.
+export async function checkAdministrator(api, proof, credentials, initialize = true) {
+  const me = await api('me')
+  if (me.protocol !== 2) throw Error('未启用 v2 Runtime')
+  if (initialize) {
+    if (me.mode !== 'setup' || me.initialized) throw Error('自检需要未初始化的工作台')
+    const { revision, impact } = await api('access/preview', { proof })
+    await api('access/mode', {
+      enabled: true, expected_revision: revision, impact, proof, name: '安装自检', ...credentials,
+    })
+    const first = await api('me')
+    if (!first.admin || first.username !== credentials.username) throw Error('首位管理员初始化失败')
+    await api('auth/logout', {})
+    const guest = await api('me')
+    if (guest.logged_in || guest.can_write || guest.role !== 'viewer') throw Error('退出后未恢复访客只读权限')
+  } else if (me.mode !== 'managed' || !me.initialized) {
+    throw Error('重启后未恢复人员权限')
+  }
+  await api('auth/login', credentials)
+  const loggedIn = await api('me')
+  if (!loggedIn.logged_in || !loggedIn.admin || loggedIn.username !== credentials.username) {
+    throw Error('个人管理员登录失败')
   }
 }
 
@@ -118,8 +147,10 @@ export async function checkInstallation({ release, node }) {
     console.log('自检通过  服务与内存存储')
     await checkWeb(get, web)
     console.log('自检通过  工作台首页、JS 和 CSS')
-    const login = await api('/api/auth/login', { password: env.FRIGATE_ADMIN_PASSWORD })
-    if (login.protocol !== 2) throw Error('未启用 v2 Runtime')
+    await checkAdministrator((path, data) => api('/api/' + path, data), env.FRIGATE_ADMIN_PASSWORD, {
+      username: 'install-check', password: randomUUID(),
+    })
+    console.log('自检通过  管理员初始化、退出、匿名只读和再次登录')
     if (interrupted) throw Error('自检已中断')
     await checkRuntime(api)
     if (!interrupted) console.log('自检通过  管理员登录与 DSH Runtime')

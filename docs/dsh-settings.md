@@ -35,24 +35,23 @@ go run ./cmd/frigate
 
 ## 2　登录和权限
 
-- [本机工作台](http://127.0.0.1:8080) 中，进入 Settings，使用 `FRIGATE_ADMIN_PASSWORD` 登录。登录签发 HttpOnly、SameSite=Strict 的管理员会话，8 小时有效。HTTPS 下另设 Secure。会话仅驻留在当前服务进程，退出或重启失效。连续失败会短暂限流。
-- `FRIGATE_PASSWORD` 是旧的共享 Basic 访问口令，非回环监听必须配置。它和管理员密码必须不同。共享密码用户及匿名本机用户的主体为 `shared`，共同使用一个普通身份。需要个人调试隔离时接入身份网关。
-- 管理员登录和密钥写入仅接受 HTTPS 或直接回环访问。反向代理部署时在入口终止 TLS，设置 `FRIGATE_TLS_PROXY=1`，代理经回环连接后端并覆盖 `X-Forwarded-Proto: https`，保留前端 Host。禁止外部直接访问后端。关闭敏感路径的请求体日志、代理缓存和自动重试。
-- 如使用身份网关，应为每个 API 请求覆盖 `X-Frigate-User` 和 `X-Frigate-Gateway-Token`。代理先认证用户，清除同名入站头，再写入可信值。令牌不交给浏览器。配置 `FRIGATE_GATEWAY_TOKEN` 为至少 32 字节的独立随机值，并设置 `FRIGATE_GATEWAY_USERS`。未携带网关令牌的请求仍可能按共享入口处理，若要求全员实名认证，须由网关禁止匿名访问。
-- 设置了共享 Basic 密码时，网关认证不会绕过 Basic 校验。网关模式下的 API 请求仍需满足现有 Basic 入口策略。v2 派发至少需要配置一个管理员或核对人。
+在[本机工作台](http://127.0.0.1:8080)完成首次初始化。独立管理员密码 `FRIGATE_ADMIN_PASSWORD` 用于验证部署者，随后设置个人管理员用户名和密码。已接入可信网关时可确认当前网关管理员。已有业务数据沿用旧登录规则，管理员确认迁移后才切换。请先备份数据库并检查所有准备给访客展示的内容，详见[人员与权限](people-permissions.md)。
+
+- **开放模式**允许每个进入工作台的人按管理员权限操作，包括执行真实工具、管理模型与凭据。默认仅在全新、本机回环、没有入口密码、独立管理员、TLS 代理或网关配置时开启。首次开启权限管理所需的一次性初始化码存放在服务所在机器的私有临时文件中，路径见启动终端。请让工具与该文件、进程和控制面隔离。
+- **权限管理模式**下匿名访客和查看者具有相同的只读业务权限。开发者可以管理业务资源和自动化，管理员负责系统设置、审批、核对和人员管理。个人调试仅本人可见，开发者的私有调试遇工具审批会拒绝该调用，需要审批时请改用正式 Work。
+- `FRIGATE_PASSWORD` 是入口共享 Basic 口令，非回环监听必须配置，和独立管理员密码必须不同。开启权限管理后，知道共享口令只代表可以进入工作台，不会取得个人账号权限。
+- 初始化、个人登录、人员变更和密钥写入仅接受 HTTPS 或直接回环访问。反向代理部署时在入口终止 TLS，设置 `FRIGATE_TLS_PROXY=1`，代理经回环连接后端并覆盖 `X-Forwarded-Proto: https`，保留前端 Host。禁止外部直接访问后端。关闭敏感路径的请求体日志、代理缓存和自动重试。个人登录会话采用 HttpOnly、SameSite=Strict，HTTPS 下另设 Secure，8 小时有效，退出或重启失效。
+- 如使用身份网关，代理需先验证用户，清除同名入站头，再为 API 和 WebSocket 请求写入 `X-Frigate-User` 和 `X-Frigate-Gateway-Token`。配置至少 32 字节的独立随机值 `FRIGATE_GATEWAY_TOKEN` 和 `FRIGATE_GATEWAY_USERS`。令牌不交给浏览器。入口 Basic 仍须同时满足。若要求所有访问都具有个人身份，在网关拒绝未登录请求。
+
+网关配置示例
 
 ```json
-{"operator":"admin","developer":"user","reviewer":"approver","oncall":"resolver"}
+{"operator":"admin","builder":"developer","observer":"viewer"}
 ```
 
-| 网关角色 | 可用能力 |
-| --- | --- |
-| user | 普通操作、授权资源、回答本人 Run 的问题 |
-| approver | 普通能力及运行中工具审批 |
-| resolver | 普通能力、待确认列表与核对实际结果 |
-| admin | 设置管理、工具审批和结果核对，可使用仅限管理员的环境 |
+首次启用会列出角色映射供部署者确认。旧配置中的 `user`、`approver` 和 `resolver` 默认建议迁移为开发者。启用后，网关名单限定可接入的身份，角色和停用状态以人员页为准。修改网关环境变量后需重启。仅从网关撤销用户名不会抹除历史记录。网关验证优先于个人登录会话，请保留至少一个可用的管理员入口。
 
-普通身份不能通过指定用户名、编造权限字段或重用管理请求的幂等键获得管理权限。`GET /api/me` 可检查当前主体、权限和默认协议。管理员会话用于管理操作，DSH 不会收到该会话或管理员密码。
+`GET /api/me` 返回当前模式、身份、授权版本和可用操作。浏览器发送写请求时用 `X-Frigate-Authorization-Version` 携带当前 `auth_version`，身份发生变化后需重新读取。管理登录信息不传给 DSH。
 
 ## 3　配置模型与凭据
 
@@ -124,7 +123,7 @@ DSH 本地凭据存储可能优先于环境变量。当选择外部环境或 Fri
 | Models | 该配置版本的固定请求结果 | `credential_source_mismatch` 核实授权地址与同名来源。鉴权失败核实密钥状态。配置变化后重新测试 |
 | Environments | 允许范围、目录及远端映射 | `workspace_mismatch` 核对宿主目录、目标和工作区绑定，禁止临时换机器继续 |
 | 凭据轮换中断 | 操作号和对应加密代次 | 用 `GET /api/settings/credentials/{ref}/operations/{operation_id}` 核对。可验证该操作的密文才完成引用切换。无法证明时保持待核对，禁止后台自动覆盖 |
-| 执行状态待确认 | `GET /api/settings/unknown-runs` 返回 Run ID、实例、时间和观察状态 | 仅核对人或管理员在确认实际终态后向 `POST /api/runs/{id}/resolve` 提交 `execution_instance`、`status` 和 `reason`。跨用户调试记录仅显示核对所需字段 |
+| 执行状态待确认 | `GET /api/settings/unknown-runs` 返回 Run ID、实例、时间和观察状态 | 管理员在确认实际终态后向 `POST /api/runs/{id}/resolve` 提交 `execution_instance`、`status` 和 `reason`。跨用户调试记录仅显示核对所需字段 |
 | 会话清理失败 | `GET /api/settings/session-cleanup` 展示清理任务 ID、状态、尝试数和下次时间 | 修复原启动器和存储访问问题后，管理员向 `POST /api/settings/session-cleanup/{id}/retry` 提交空对象。仅允许重试已失败任务 |
 | 近期配置操作 | `GET /api/settings/audit` | 可查管理员、操作、目标引用、revision 和时间。审计记录不包含密钥值 |
 
@@ -149,7 +148,7 @@ DSH 本地凭据存储可能优先于环境变量。当选择外部环境或 Fri
 ## 6　离线回归
 
 ```sh
-go test -race ./internal/frigate -run '^Test(Settings|Metrics)'
+go test -race ./internal/frigate -run '^Test(Settings|Metrics|Access|People)'
 ```
 
 测试使用临时工作区、临时密钥和模拟检查回调，覆盖鉴权、跨用户隔离、外部来源、模型端点绑定、异步检查、轮换后断库与核对、删除、受限恢复和清理重试。真实模型与远端安装的验收需要另外记录。

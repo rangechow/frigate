@@ -38,6 +38,10 @@ func worksPage(st *State, q url.Values, accept func(Work) bool) any {
 }
 func runPage(st *State, q url.Values, accept func(Run) bool) any {
 	rows := things(st.Runs, func(r Run) bool { return accept(r) && (q.Get("status") == "" || q.Get("status") == r.Status) }, func(r Run) time.Time { return r.Created }, func(r Run) string { return r.ID })
+	for i := range rows {
+		can := canRetryActor(st, rows[i])
+		rows[i].CanRetry = &can
+	}
 	return page(rows, q, func(r Run) string { return r.ID })
 }
 func descendants(st *State, key string) map[string]bool {
@@ -100,6 +104,12 @@ func workAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 		case "comments":
 			rows := things(st.Comments, func(c Comment) bool { return c.WorkID == w.ID }, func(c Comment) time.Time { return c.Created }, func(c Comment) string { return c.ID })
 			for i := range rows {
+				if rows[i].AuthorType == "human" {
+					rows[i].CanEdit = !rows[i].Removed && st.Principal.CanWrite && (st.Access.Mode == "" || rows[i].AuthorID == st.Principal.ID)
+					if rows[i].AuthorName == "" {
+						rows[i].AuthorName = "历史操作者"
+					}
+				}
 				if rows[i].Removed {
 					rows[i].Body = ""
 					rows[i].Mentions = nil
@@ -164,13 +174,20 @@ func workAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 		}
 		return addArtifact(st, w.ID, v.Run, v.Comment, v.Reference)
 	case "rerun":
+		if len(p) != 3 && !(len(p) == 4 && sub == "preview-trigger") {
+			return nil, missing()
+		}
 		v, err := decode[struct {
-			RunID string `json:"run_id"`
+			RunID   string `json:"run_id"`
+			Preview string `json:"preview_revision"`
 		}](raw)
 		if err != nil {
 			return nil, err
 		}
 		if v.RunID != "" {
+			if sub != "" {
+				return nil, invalid("invalid_retry", "请在原执行中预览重试")
+			}
 			r, ok := st.Runs[v.RunID]
 			if !ok || r.WorkID != w.ID {
 				return nil, missing()
@@ -182,6 +199,15 @@ func workAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 			return nil, err
 		}
 		t := bindingTarget(st, b, "manual")
+		pinTarget(st, w, &t)
+		ts := []Target{t}
+		revision := digest([]string{preview(w, ts), st.Principal.ID, st.Principal.Scope, executionVersion(st)})
+		if sub == "preview-trigger" {
+			return map[string]any{"preview_revision": revision, "targets": ts}, nil
+		}
+		if v.Preview != "" && v.Preview != revision {
+			return nil, conflict("preview_changed", "工作、版本或授权已变化，请重新预览")
+		}
 		run := enqueue(st, &w, &t, "manual", "", true)
 		if run.ID == "" {
 			return nil, invalid("resource_unresolved", t.Reason)
@@ -312,9 +338,14 @@ func runAPI(st *State, method string, p []string, raw json.RawMessage) (any, err
 	case method == "GET" && part == "retry-preview":
 		return retryPreview(st, r), nil
 	case method == "GET" && part == "":
+		can := canRetryActor(st, r)
+		r.CanRetry = &can
 		return r, nil
 	case method == "POST" && part == "cancel":
 		stopExecution(st, &r, st.Principal.ID)
+		if r.WorkID != "" {
+			activity(st, r.WorkID, r.TeamID, r.ID, "execution_stop", "请求停止执行")
+		}
 		st.Runs[r.ID] = r
 		return r, nil
 	case method == "POST" && part == "rerun":
@@ -340,7 +371,9 @@ func runAPI(st *State, method string, p []string, raw json.RawMessage) (any, err
 		stamp := now()
 		r.Status = q.Status
 		r.Error = q.Reason
-		r.Reason = "operator_confirmed"
+		if r.Reason != authorizationRevoked {
+			r.Reason = "operator_confirmed"
+		}
 		r.ResolvedBy = st.Principal.ID
 		recordScheduleResult(st, r)
 		delete(st.Occupied, r.ID)

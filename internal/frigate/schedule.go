@@ -63,6 +63,7 @@ type ScheduleOrigin struct {
 // Only change records carry a snapshot. Occurrences retain the original
 // dispatch decision; Run and Work status are projected when reading.
 type ScheduleRecord struct {
+	ActorName     string        `json:"actor_name,omitempty"`
 	ID            string        `json:"id"`
 	ScheduleID    string        `json:"schedule_id"`
 	Kind          string        `json:"kind"`
@@ -111,7 +112,7 @@ func saveSchedule(st *State, s WorkSchedule, action string, at time.Time) {
 	snapshot := s
 	snapshot.Last = nil
 	st.ScheduleRecords = append(st.ScheduleRecords, ScheduleRecord{ID: id(), ScheduleID: s.ID, Kind: "change", Revision: s.Revision,
-		Decided: at, Actor: s.UpdatedBy, Timezone: s.Rule.Timezone, Outcome: action, Reason: s.Reason, Snapshot: &snapshot})
+		Decided: at, Actor: s.UpdatedBy, ActorName: actorName(st), Timezone: s.Rule.Timezone, Outcome: action, Reason: s.Reason, Snapshot: &snapshot})
 }
 
 // Called only on a confirmed terminal transition. A retry belongs to

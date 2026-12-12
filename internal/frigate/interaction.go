@@ -42,6 +42,9 @@ func safeSpec(s Spec) error {
 	return nil
 }
 func ownsDebug(st *State, d DebugSession) bool {
+	if st.Access.Mode != "" {
+		return st.Principal.ID != "" && st.Principal.ID != "shared" && st.Principal.Scope != "viewer" && d.OwnerID == st.Principal.ID
+	}
 	return d.OwnerID == st.Principal.ID || d.OwnerID == "" && st.Principal.ID == "shared"
 }
 
@@ -70,6 +73,19 @@ type runtimeQuestion struct {
 	Multi   bool                                           `json:"multiSelect"`
 	Intent  struct{ Kind, Approve, Reject, Always string } `json:"intent"`
 	Options []struct{ Label, Value string }                `json:"options"`
+}
+
+func needsApproval(x Interaction) bool {
+	if x.Kind == "approval" {
+		return true
+	}
+	var body struct {
+		Questions []runtimeQuestion `json:"questions"`
+	}
+	if json.Unmarshal(x.Payload, &body) != nil {
+		return false
+	}
+	return slices.ContainsFunc(body.Questions, func(q runtimeQuestion) bool { return q.Intent.Kind == "approval" })
 }
 
 func validateAnswers(p Principal, x Interaction, a Answer) error {
@@ -142,7 +158,7 @@ func interactionAPI(st *State, r Run, method string, path []string, raw json.Raw
 		if !st.Principal.CanApprove && (x.Kind != "question" || st.Principal.ID != r.Actor) {
 			return nil, forbidden()
 		}
-		if x.Status != "pending" || r.Instance != a.Instance || !now().Before(x.Expires) || r.Status != "running" || r.CancelRequested != nil || r.Observation != "" {
+		if x.Status != "pending" || r.Instance != a.Instance || !now().Before(x.Expires) || r.Status != "running" || r.CancelRequested != nil || r.Observation != "" || !canExecute(st, deploymentOf(st), runPrincipal(r)) {
 			return nil, conflict("interaction_closed", "请求已过期、已答复或执行已结束")
 		}
 		if x.Kind == "approval" {
@@ -162,6 +178,13 @@ func interactionAPI(st *State, r Run, method string, path []string, raw json.Raw
 		stamp := now()
 		x.Status, x.DecidedBy, x.DecidedAt = "answered", st.Principal.ID, &stamp
 		r.Interactions[i] = x
+		if r.WorkID != "" {
+			label := "已回答执行问题"
+			if x.Kind == "approval" {
+				label = "已处理工具审批"
+			}
+			activity(st, r.WorkID, r.TeamID, r.ID, "interaction_answer", label)
+		}
 		a.Instance = ""
 		st.Answers[r.ID+":"+x.ID] = a
 		st.Runs[r.ID] = r
@@ -181,12 +204,23 @@ func (s *Scheduler) openInteraction(ctx context.Context, r Run, f dsh.Frame) (In
 	}
 	err := s.Store.Update(ctx, func(st *State) error {
 		cur := st.Runs[r.ID]
-		if cur.Instance != r.Instance || cur.Status != "running" || cur.CancelRequested != nil || cur.Observation != "" || len(cur.Interactions) >= 128 || slices.ContainsFunc(cur.Interactions, func(y Interaction) bool { return y.ID == x.ID }) {
+		if cur.Instance != r.Instance || cur.Status != "running" || cur.CancelRequested != nil || cur.Observation != "" || !canExecute(st, s.Deployment, runPrincipal(cur)) || len(cur.Interactions) >= 128 || slices.ContainsFunc(cur.Interactions, func(y Interaction) bool { return y.ID == x.ID }) {
 			return forbidden()
+		}
+		// A private debug transcript cannot be shared with a different
+		// administrator, and developers cannot approve their own tools.
+		if st.Access.Mode == "managed" && cur.Purpose == "debug" && cur.AuthScope == "developer" && needsApproval(x) {
+			stamp := now()
+			x.Status, x.DecidedBy, x.DecidedAt = "answered", "system", &stamp
+			st.event(cur.ID, "interaction_result", map[string]string{
+				"id": x.ID, "status": x.Status, "outcome": "rejected", "decided_by": x.DecidedBy,
+				"text": "开发者的个人调试不能审批工具调用，已拒绝本次请求。如需管理员审批，请在正式工作中执行。",
+			})
+		} else {
+			st.event(cur.ID, "interaction", x)
 		}
 		cur.Interactions = append(cur.Interactions, x)
 		st.Runs[cur.ID] = cur
-		st.event(cur.ID, "interaction", x)
 		return nil
 	})
 	return x, err
@@ -206,7 +240,7 @@ func (s *Scheduler) awaitAnswer(ctx context.Context, r Run, x Interaction, send 
 		ready := false
 		err := s.Store.Update(ctx, func(st *State) error {
 			cur := st.Runs[r.ID]
-			if cur.Instance != r.Instance || cur.Status != "running" || cur.CancelRequested != nil || cur.Observation != "" {
+			if cur.Instance != r.Instance || cur.Status != "running" || cur.CancelRequested != nil || cur.Observation != "" || !canExecute(st, s.Deployment, runPrincipal(cur)) {
 				return errors.New("执行已结束")
 			}
 			key := r.ID + ":" + x.ID

@@ -325,6 +325,13 @@ func workWrite(st *State, key string, q WorkWrite, actor *Run, dry bool) (any, e
 		planned = assignmentTargets(st, prev, w, q)
 	}
 	w.Revision++
+	w.UpdatedBy = actorName(st)
+	if actor != nil {
+		w.UpdatedBy = st.Versions[actor.VersionID].Spec.Identity.Name
+	}
+	if prev.ID == "" {
+		w.CreatedBy = w.UpdatedBy
+	}
 	w.Updated = now()
 	st.Works[w.ID] = w
 	if change != "" {
@@ -384,8 +391,13 @@ func wakeParent(st *State, child Work) {
 	b := st.Bindings[p.Binding]
 	saved := st.Principal
 	defer func() { st.Principal = saved }()
-	if b.Actor != "" {
-		st.Principal = Principal{ID: b.Actor, Scope: b.AuthScope}
+	if b.Actor != "" || st.Access.Mode != "" {
+		principal := Principal{ID: b.Actor, Scope: b.AuthScope, AuthVersion: b.AuthVersion}
+		if !canExecute(st, deploymentOf(st), principal) {
+			activity(st, p.ID, "", "", "wake_skipped", "原执行授权已失效，请重新派发")
+			return
+		}
+		st.Principal = principal
 	}
 	t := bindingTarget(st, b, "children_closed")
 	if t.VersionID == "" {
@@ -398,8 +410,16 @@ func enqueue(st *State, w *Work, t *Target, source, cid string, fresh bool) Run 
 	if t.Outcome != "enqueued" {
 		return Run{}
 	}
+	auth := executionVersion(st)
+	// A collaborator can dispatch the frozen version with a new identity.
+	// Preserve the historical binding for old runs and conversation threads.
+	if source == "manual" && t.binding.ID != "" && st.Access.Mode != "" &&
+		(t.binding.Actor != st.Principal.ID || t.binding.AuthScope != st.Principal.Scope || t.binding.AuthVersion != auth) {
+		t.binding.Scope = t.binding.ID
+		t.binding.ID = ""
+	}
 	if t.binding.ID == "" {
-		t.binding.Actor, t.binding.AuthScope = st.Principal.ID, st.Principal.Scope
+		t.binding.Actor, t.binding.AuthScope, t.binding.AuthVersion = st.Principal.ID, st.Principal.Scope, auth
 	}
 	previous := w.Binding
 	b := materialize(st, w, t.binding)
@@ -424,7 +444,7 @@ func enqueue(st *State, w *Work, t *Target, source, cid string, fresh bool) Run 
 	for _, r := range st.Runs {
 		// A timed follow-up can be withdrawn on its own. Never merge in
 		// either direction, but keep the same resumable conversation lane.
-		if source != followUpTrigger && r.FollowUp == nil && !fresh && r.Actor == st.Principal.ID && r.AuthScope == st.Principal.Scope && r.Launcher == t.route && r.Status == "queued" && r.WorkID == w.ID && r.Binding == b.ID && r.AgentID == t.AgentID && r.Thread == t.thread && r.Epoch == w.Epoch && r.RetryOf == "" {
+		if source != followUpTrigger && r.FollowUp == nil && !fresh && r.Actor == st.Principal.ID && r.AuthScope == st.Principal.Scope && r.AuthVersion == auth && r.Launcher == t.route && r.Status == "queued" && r.WorkID == w.ID && r.Binding == b.ID && r.AgentID == t.AgentID && r.Thread == t.thread && r.Epoch == w.Epoch && r.RetryOf == "" {
 			if cid != "" && !slices.Contains(r.Covered, cid) {
 				r.Covered = append(r.Covered, cid)
 				r.CommentID = cid

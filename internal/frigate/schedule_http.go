@@ -17,10 +17,35 @@ func (s *Server) scheduleTime() time.Time {
 	return now()
 }
 
+func scheduleDisplayName(st *State, key string) string {
+	if who, ok := st.Access.Accounts[key]; ok {
+		return who.Name
+	}
+	if strings.HasPrefix(key, "open:") {
+		return "共享管理员"
+	}
+	if st.Access.Mode != "" && strings.HasPrefix(key, "gateway:") {
+		return "历史操作者"
+	}
+	return key
+}
 func projectScheduleRecord(st *State, r ScheduleRecord, manager bool) ScheduleRecord {
 	if !manager {
 		r.Snapshot = nil
 		r.Actor = ""
+		r.ActorName = ""
+	} else if st.Access.Mode != "" {
+		if r.ActorName != "" {
+			r.Actor = r.ActorName
+		} else {
+			r.Actor = scheduleDisplayName(st, r.Actor)
+		}
+		if r.Snapshot != nil {
+			snapshot := *r.Snapshot
+			snapshot.CreatedBy = scheduleDisplayName(st, snapshot.CreatedBy)
+			snapshot.UpdatedBy = scheduleDisplayName(st, snapshot.UpdatedBy)
+			r.Snapshot = &snapshot
+		}
 	}
 	if w, ok := st.Works[r.WorkID]; ok {
 		r.WorkStatus = w.Status
@@ -40,12 +65,15 @@ func projectScheduleRecord(st *State, r ScheduleRecord, manager bool) ScheduleRe
 }
 
 func projectSchedule(st *State, s WorkSchedule, detail, manager bool) WorkSchedule {
-	if !detail || !manager {
+	if !detail || !manager && st.Principal.Scope != "viewer" {
 		s.Template = nil
 		s.Instruction = ""
 		s.Target = nil
 	}
-	if !manager {
+	if st.Access.Mode != "" {
+		s.CreatedBy = scheduleDisplayName(st, s.CreatedBy)
+		s.UpdatedBy = scheduleDisplayName(st, s.UpdatedBy)
+	} else if !manager {
 		s.CreatedBy = ""
 		s.UpdatedBy = ""
 	}
@@ -70,7 +98,7 @@ func (s *Server) scheduleHistory(w http.ResponseWriter, r *http.Request, path []
 				return missing()
 			}
 			for i, row := range records.Items {
-				records.Items[i] = projectScheduleRecord(st, row, manager)
+				records.Items[i] = projectScheduleRecord(st, row, manager || p.Scope == "viewer")
 			}
 			return nil
 		})
@@ -79,7 +107,7 @@ func (s *Server) scheduleHistory(w http.ResponseWriter, r *http.Request, path []
 		errorReply(w, err)
 		return
 	}
-	reply(w, 200, records)
+	s.businessReply(w, p, 200, records)
 }
 
 func scheduleList(st *State, q url.Values, manager bool, at time.Time) any {
@@ -269,7 +297,7 @@ func (s *Server) scheduleAPI(st *State, method string, path []string, query url.
 			return nil, &problem{Status: 429, Code: "schedule_queue_full", Message: "定时队列已满，请稍后重试"}
 		}
 		record := scheduleOccurrence(item, at, at)
-		record.Mode, record.Actor = "manual", scheduleActor(st)
+		record.Mode, record.Actor, record.ActorName = "manual", scheduleActor(st), actorName(st)
 		if err := fireSchedule(st, idx, &item, proof.calendar, &record); err != nil {
 			return nil, err
 		}

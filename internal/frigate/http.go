@@ -33,6 +33,7 @@ type Resource struct {
 	Scope         string                  `json:"scope,omitempty"`
 }
 type Server struct {
+	access         accessControl
 	Store          Store
 	Resources      []Resource
 	Password       string
@@ -61,6 +62,14 @@ func (s *Server) Notify() {
 	}
 }
 func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
+	s.access.RLock()
+	identity, err := s.accessPrincipal(w, r)
+	changed := s.access.changed
+	s.access.RUnlock()
+	if err != nil || identity.Mode == "setup" {
+		errorReply(w, forbidden())
+		return
+	}
 	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
 	conn, err := up.Upgrade(w, r, nil)
 	if err != nil {
@@ -92,6 +101,10 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	ch <- struct{}{}
 	for {
 		select {
+		case <-changed:
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_ = conn.WriteJSON(map[string]string{"type": "auth:changed"})
+			return
 		case <-gone:
 			return
 		case <-ch:
@@ -181,11 +194,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/"), "/"), "/")
-	principal, authErr := s.principal(r)
-	if authErr != nil || !routeAllowed(principal, path, r.Method) {
-		errorReply(w, forbidden())
-		return
-	}
 	receiptPath := r.URL.Path
 	if path[0] == "work-schedules" {
 		// Use the same canonical path as route matching for previews and retries.
@@ -219,8 +227,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if path[0] == "me" || path[0] == "auth" {
+	accountRoute := among(path[0], "access", "people", "auth")
+	if accountRoute && r.Method != "GET" {
+		s.access.Lock()
+		defer s.access.Unlock()
+	} else {
+		s.access.RLock()
+		defer s.access.RUnlock()
+	}
+	principal, authErr := s.accessPrincipal(w, r)
+	if authErr != nil {
+		errorReply(w, authErr)
+		return
+	}
+	if r.Method != "GET" {
+		v := r.Header.Get("X-Frigate-Authorization-Version")
+		if (v != "" || r.Header.Get("Origin") != "") && v != principal.AuthVersion {
+			errorReply(w, conflict("identity_changed", "登录身份已变化，请刷新"))
+			return
+		}
+	}
+	if accountRoute {
+		s.accessAPI(w, r, principal, path, raw)
+		return
+	}
+	if path[0] == "me" {
 		s.authAPI(w, r, principal, path, raw)
+		return
+	}
+	if principal.Mode == "setup" || !routeAllowed(principal, path, r.Method) {
+		errorReply(w, denied(principal))
 		return
 	}
 	if path[0] == "work-schedules" {
@@ -277,7 +313,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				e[i].Data = map[string]bool{"restricted": true}
 			}
 		}
-		reply(w, 200, map[string]any{"items": e, "next_sequence": next})
+		s.businessReply(w, principal, 200, map[string]any{"items": e, "next_sequence": next})
 		return
 	}
 	update := s.Store.Update
@@ -303,7 +339,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return invalid("invalid_idempotency_key", "幂等键过长")
 		}
 		if key != "" && !read {
-			key = principal.ID + ":" + principal.Scope + ":" + r.Method + ":" + receiptPath + ":" + key
+			scope := principal.Scope
+			if principal.AuthVersion != "" {
+				scope += ":" + principal.AuthVersion
+			}
+			key = principal.ID + ":" + scope + ":" + r.Method + ":" + receiptPath + ":" + key
 		} else {
 			key = ""
 		}
@@ -333,7 +373,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.Notify()
 	}
-	reply(w, result.Status, result.Body)
+	s.businessReply(w, principal, result.Status, result.Body)
 }
 func queryLimit(q url.Values) int {
 	n, _ := strconv.Atoi(q.Get("limit"))
@@ -406,7 +446,7 @@ func (s *Server) route(st *State, method string, path []string, q url.Values, ra
 		if !ok {
 			return nil, missing()
 		}
-		if c.AuthorType != "human" {
+		if c.AuthorType != "human" || st.Access.Mode != "" && c.AuthorID != st.Principal.ID {
 			return nil, forbidden()
 		}
 		v, err := decode[CommentWrite](raw)

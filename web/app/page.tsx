@@ -1,6 +1,6 @@
 "use client";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import {
   Bot, ChevronRight, ClipboardList, PanelLeftClose, PanelLeftOpen,
   Settings2, UsersRound, WifiOff,
@@ -10,7 +10,9 @@ import { Agents } from "./agents";
 import { Teams } from "./teams";
 import { Works } from "./works";
 import { Settings, settingsTabs } from "./settings";
-import { Agent, Team, useOperator, usePage, useRealtime, Work } from "./data";
+import { Agent, bindIdentity, FilterContext, Team, useAccess, useOperator, usePage, useRealtime, Work } from "./data";
+import { Banner, Spin } from "./components";
+import { AccountControl, SetupPage } from "./people";
 import { Avatar, Harbor, StatusIcon, WorkMark } from "./visuals";
 
 const nav = [
@@ -21,7 +23,8 @@ const nav = [
 
 function App() {
   const connected = useRealtime();
-  const [path,setPath] = useState("works");
+  const {readOnly,operator}=useAccess();
+  const [path,setPath] = useState(()=>location.hash.replace(/^#\/?/,"")||"works");
   const [compact,setCompact] = useState(false);
   const [scope,id,mode,tail] = path.split("/");
   const current = scope==="settings"?{label:"Settings"}:nav.find(item=>item.key===scope) ?? nav[0];
@@ -35,13 +38,16 @@ function App() {
     teams: activeTeams?.length,
   };
   const selected = scope==="works"&&id==="schedules"?"定时任务":
-    scope==="settings" ? settingsTabs.find(t=>t.key===id)?.label :
+    scope==="settings" ? settingsTabs.find(t=>t.key===id &&
+      (operator?.can_manage||operator?.mode==="legacy"||!["people","credentials"].includes(id)))?.label :
     scope==="agents" ? agents.data?.find(a=>a.id===id)?.identity.name :
     scope==="teams" ? teams.data?.find(t=>t.id===id)?.name :
     works.data?.find(w=>w.id===id || w.identifier===id)?.identifier;
-  const leaf = scope==="works"&&id==="schedules"?(tail==="edit"?"编辑":tail==="copy"?"复制":mode?"计划详情":undefined):
+  const leaf = scope==="agents"&&mode==="draft"?"查看草稿":
+    scope==="agents"&&mode?.match(/^v\d+$/)?mode:
+    scope==="works"&&id==="schedules"?(tail==="edit"?"编辑":tail==="copy"?"复制":mode?"计划详情":undefined):
     mode==="follow-up"?"定时跟进":mode==="template"||mode==="scheduled"?"新建定时任务":
-    id==="new" ? "新建" : mode==="edit" ? "编辑" : mode==="webhook" ? "Webhook" : undefined;
+    id==="new" ? "新建" : mode==="edit" ? (readOnly?"查看":"编辑") : mode==="webhook" ? "Webhook" : undefined;
 
   useEffect(()=>{
     setCompact(localStorage.getItem("frigate-compact-nav")==="true");
@@ -109,6 +115,7 @@ function App() {
           {connected?<i/>:<WifiOff size={14}/>}
           {connected?"实时同步":"正在重连"}
         </div>
+        <AccountControl/>
       </div>
       <div className="content">
         {scope==="settings"?<Settings page={id}/>:scope==="agents"?<Agents id={id} mode={mode} go={go}/>:scope==="teams"?<Teams id={id} mode={mode} go={go}/>:<Works id={id} mode={mode} tail={tail} go={go}/>}
@@ -117,23 +124,51 @@ function App() {
   </div>;
 }
 function AuthenticatedApp(){
-  const identity=useOperator();
-  const [principal,setPrincipal]=useState("");
-  const key=identity.data ? JSON.stringify(identity.data) : "";
+  const identity=useOperator(true);
+  const me=identity.data;
+  const [bound,setBound]=useState<string>();
+  const key=me && JSON.stringify([me.id,me.source,me.role,me.mode,me.auth_version]);
+  const client=useQueryClient();
   useEffect(()=>{
-    if(key && principal && principal!==key)window.location.reload();
-    else if(key)setPrincipal(key);
-  },[key,principal]);
+    if(key && me && !bound){bindIdentity(me.auth_version);setBound(key);}
+    else if(key && key!==bound)window.dispatchEvent(new Event("frigate-auth-changed"));
+  },[key,bound,me]);
   useEffect(()=>{
-    if(!("BroadcastChannel" in window))return;
-    const channel=new BroadcastChannel("frigate-auth");
-    channel.onmessage=()=>window.location.reload();
-    return ()=>channel.close();
-  },[]);
-  if(principal&&key!==principal)return null;
+    const check=()=>void client.invalidateQueries({queryKey:["workspace","default","/me"]});
+    window.addEventListener("frigate-auth-check",check);
+    return ()=>window.removeEventListener("frigate-auth-check",check);
+  },[client]);
+  if(identity.isError)return <section className="panel login-panel"><h2>无法确认访问权限</h2>
+    <Banner text={identity.error.message}/><button onClick={()=>void identity.refetch()}>重试</button></section>;
+  if(!me||!bound||bound!==key)return <Spin/>;
+  if(me.mode==="setup")return <SetupPage operator={me}/>;
   return <App/>;
 }
+const newClient=()=>new QueryClient({defaultOptions:{queries:{staleTime:1500,refetchOnWindowFocus:true}}});
 export default function Home(){
-  const [client]=useState(()=>new QueryClient({defaultOptions:{queries:{staleTime:1500,refetchOnWindowFocus:true}}}));
-  return <QueryClientProvider client={client}><AuthenticatedApp/></QueryClientProvider>;
+  const [session,setSession]=useState(()=>({client:newClient(),epoch:0}));
+  const [filters]=useState(()=>new Map<string,unknown>());
+  useEffect(()=>{
+    const reset=()=>{
+      bindIdentity();
+      session.client.clear();
+      setSession({client:newClient(),epoch:session.epoch+1});
+    };
+    const clear=()=>filters.clear();
+    const restore=(e:PageTransitionEvent)=>{if(e.persisted)reset();};
+    const channel="BroadcastChannel" in window?new BroadcastChannel("frigate-auth"):null;
+    if(channel)channel.onmessage=reset;
+    window.addEventListener("frigate-auth-changed",reset);
+    window.addEventListener("hashchange",clear);
+    window.addEventListener("pageshow",restore);
+    return ()=>{
+      channel?.close();
+      window.removeEventListener("frigate-auth-changed",reset);
+      window.removeEventListener("hashchange",clear);
+      window.removeEventListener("pageshow",restore);
+    };
+  },[session,filters]);
+  return <FilterContext.Provider value={filters}>
+    <QueryClientProvider key={session.epoch} client={session.client}><AuthenticatedApp/></QueryClientProvider>
+  </FilterContext.Provider>;
 }

@@ -49,7 +49,7 @@ node scripts/verify-local.mjs --remote-fixture
 [verify-deployment.mjs](../scripts/verify-deployment.mjs) 默认不会提交请求。仅当具备明确授权、独立的测试部署、已登记模型和只读远端环境时启用。脚本会真实调用模型，创建并保留测试 Agent、调试会话、Work、评论和执行记录，便于审计。需要允许测试 Agent 的调试和正式派发。脚本不接收提供方密钥或 SSH 私钥。
 
 1. 在测试工作区根目录准备一个只含一行非敏感随机标记的文本文件。标记为 12 到 100 个英文字母、数字、短横线或下划线。本地镜像不要放同一标记。
-2. 通过部署方的安全方式设置独立的 `FRIGATE_ADMIN_PASSWORD`。已开启共享 Basic 认证时还需 `FRIGATE_PASSWORD`。脚本支持直连回环或 HTTPS 管理员登录。它拒绝重定向，不会自动通过审批。
+2. 开启权限管理后，通过部署方的安全方式设置个人管理员账号 `FRIGATE_TEST_USERNAME` 与密码 `FRIGATE_TEST_PASSWORD`。旧部署迁移前沿用 `FRIGATE_ADMIN_PASSWORD`。已开启共享 Basic 认证时还需 `FRIGATE_PASSWORD`。脚本支持直连回环或 HTTPS 管理员登录。它拒绝重定向，不会自动通过审批。
 3. 替换下方占位配置，明确启用一次只读验收。工作区须有 `access=read`，并已由 dsh-remote 建立主机信任。
 
 ```sh

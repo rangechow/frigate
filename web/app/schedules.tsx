@@ -5,8 +5,8 @@ import {
   Pause, Pencil, Play, Plus, Power, Repeat, UserRound, X,
 } from "lucide-react";
 import { useState } from "react";
-import { Back, Badge, Banner, Empty, FilterSelect, Go, Header, SearchBox, Section, Spin } from "./components";
-import { Page, priorities, query, Run, states, useData, Work } from "./data";
+import { Authors, Back, Badge, Banner, Empty, FilterSelect, Go, Header, SearchBox, Section, Spin } from "./components";
+import { Page, priorities, query, Run, states, useAccess, useData, useFilterState, Work } from "./data";
 import { runLabel } from "./run";
 import {
   Occurrence, Schedule, scheduleKind, ScheduleList, schedulePath, ScheduleResult, scheduleStates, useScheduleData, useScheduleRequest,
@@ -43,6 +43,7 @@ function Cursor({pages,next,change}:{pages:string[];next?:string;change:(pages:s
 }
 
 function ListControl({data}:{data:ScheduleList}){
+  const {canControl}=useAccess();
   const {enabled,control_revision,metrics:m}=data;
   const form=useScheduleRequest();
   async function toggle(){
@@ -60,7 +61,7 @@ function ListControl({data}:{data:ScheduleList}){
         <span>跳过 <strong>{m.skipped}</strong></span><span>错过 <strong>{m.missed}</strong></span>
         <span className={m.failed?"danger":""}>派发失败 <strong>{m.failed}</strong></span>
       </>}
-      {data.can_manage&&<button type="button" className="subtle" onClick={()=>void toggle()} disabled={form.busy}>
+      {canControl&&data.can_manage&&<button type="button" className="subtle" onClick={()=>void toggle()} disabled={form.busy}>
         <Power size={14}/>{enabled?"停用全局派发":"恢复全局派发"}
       </button>}
     </div>
@@ -69,8 +70,9 @@ function ListControl({data}:{data:ScheduleList}){
 }
 
 function List({go,choices,name}:Props){
-  const [filter,setFilter]=useState({q:"",scope:"",state:"live",assignee_id:""});
-  const [pages,setPages]=useState<string[]>([]);
+  const {canAutomate}=useAccess();
+  const [filter,setFilter]=useFilterState("schedules.filter",{q:"",scope:"",state:"live",assignee_id:""});
+  const [pages,setPages]=useFilterState<string[]>("schedules.pages",[]);
   const {q,scope,state,assignee_id}=filter;
   const change=(value:Partial<typeof filter>)=>{setPages([]);setFilter({...filter,...value});};
   const params=query({q,state,assignee_id,action:scope==="follow_up"?"follow_up":scope?"create_work":"",
@@ -79,7 +81,7 @@ function List({go,choices,name}:Props){
   return <>
     <Back onClick={()=>go("works")}>Works</Back>
     <Header title="定时任务" description="安排一次或周期派发，或回到已有 Work 继续跟进。">
-      {data?.can_manage&&<button className="primary" onClick={()=>go("works/new/scheduled")}><Plus size={16}/>新建定时任务</button>}
+      {canAutomate&&data?.can_manage&&<button className="primary" onClick={()=>go("works/new/scheduled")}><Plus size={16}/>新建定时任务</button>}
     </Header>
     <div className="view-strip">
       <div className="status-tabs" role="group" aria-label="任务类型">
@@ -101,7 +103,6 @@ function List({go,choices,name}:Props){
     {isPending&&<Spin/>}<Banner text={error?.message}/>
     {data&&<>
       <ListControl data={data}/>
-      {!data.can_manage&&<p className="notice">当前可查看计划与派发结果。管理定时任务请先以管理员身份登录。 <a href="#/settings">前往设置</a></p>}
       {!data.items?.length?<Empty title="没有符合条件的定时任务" detail="可切换到全部状态查阅历史，或在 Work 详情中安排跟进。"/>:
         <div className="work-table">
           <div className="schedule-row schedule-row-head">
@@ -137,6 +138,7 @@ function Config({value:s}:{value:Schedule}){
     <div className="property"><span>类型</span><strong>{scheduleKind(s)}</strong></div>
     <div className="property"><span>派发规则</span><span>{ruleLabel(s.rule)}</span></div>
     <div className="property"><span>时区</span><span>{s.rule.timezone}</span></div>
+    <Authors value={s}/>
     {s.rule.kind==="cron"&&<>
       <div className="property"><span>日期范围</span><span>{s.rule.start_date||"启用时起"} 至 {s.rule.end_date||"长期"}</span></div>
       <div className="property"><span>重叠处理</span><span>{s.overlap==="skip_unfinished"?"前期工作全部结束后才派发":"有活跃执行就跳过"}</span></div>
@@ -163,7 +165,7 @@ function HistoryRow({record:r,zone}:{record:Occurrence;zone:string}){
   return <article className="item schedule-history">
     <div className="row-line">
       <Outcome item={r}/>
-      <span>{r.kind==="change"?r.actor:automatic?"按计划":"手动额外派发"}</span>
+      <span>{r.kind==="change"?r.actor:automatic?"按计划":["手动额外派发",r.actor].filter(Boolean).join(" · ")}</span>
       <small className="grow">修订 {r.revision}</small>
       <time dateTime={r.decided_at}>{scheduleTime(r.decided_at,zone,true)}</time>
     </div>
@@ -203,8 +205,8 @@ function AssociatedWorks({id}:{id:string}){
 }
 
 function HistoryPage({value:s,tab}:{value:Schedule;tab:string}){
-  const [pages,setPages]=useState<string[]>([]);
-  const [outcome,setOutcome]=useState("");
+  const [pages,setPages]=useFilterState<string[]>("schedule."+tab+".pages",[]);
+  const [outcome,setOutcome]=useFilterState("schedule."+tab+".outcome","");
   const params=query({limit:"20",cursor:pages.at(-1),outcome});
   const {data,isPending,error}=useScheduleData<Page<Occurrence>>(schedulePath+"/"+s.id+"/"+tab+"?"+params);
   return <Section title={tab==="changes"?"变更记录":"触发历史"} action={tab==="occurrences"&&
@@ -270,12 +272,14 @@ function Actions({data,go}:{data:ScheduleResult;go:Go}){
 }
 
 function Detail({id,tail,go,choices,name}:Props&{id:string;tail?:string}){
-  const [tab,setTab]=useState("occurrences");
+  const {canAutomate}=useAccess();
+  const [tab,setTab]=useFilterState("schedule.tab","occurrences");
   const {data,isPending,error}=useScheduleData<ScheduleResult>(schedulePath+"/"+id);
   if(isPending)return <Spin/>;
   if(!data||error)return <><Back onClick={()=>go(base)}>定时任务</Back><Banner text={error?.message}/></>;
-  const {schedule:s,can_manage,work,enabled}=data;
-  if(can_manage&&(tail==="copy"||tail==="edit")){
+  const {schedule:s,work,enabled}=data;
+  const canManage=canAutomate&&data.can_manage;
+  if(canManage&&(tail==="copy"||tail==="edit")){
     return <ScheduleEditor choices={choices} go={go} enabled={enabled} existing={s} copy={tail==="copy"}
       target={s.action==="follow_up"?work:undefined} back={base+"/"+id}/>;
   }
@@ -283,12 +287,11 @@ function Detail({id,tail,go,choices,name}:Props&{id:string;tail?:string}){
     <Back onClick={()=>go(base)}>定时任务</Back>
     <Header title={s.name} meta={<StateTag state={s.state}/>} description={scheduleKind(s)+" · 修订 "+s.revision}/>
     <Warnings value={s}/>
-    {!can_manage&&<p className="notice">当前仅可查看摘要。登录管理界面后可查看模板、配置修订或编辑计划。 <a href="#/settings">前往设置</a></p>}
     {!enabled&&<p className="notice">全局定时派发已停用。恢复时将跳过停用时段。</p>}
     {s.reason&&<p className={s.state==="needs_attention"?"warning":"notice"}>{s.reason}</p>}
     <div className="split schedule-layout">
       <div className="stack">
-        {can_manage&&<Actions key={s.revision} data={data} go={go}/>}
+        {canManage&&<Actions key={s.revision} data={data} go={go}/>}
         <div>
           <div className="view-strip"><div className="status-tabs" role="group" aria-label="计划历史">
             <button aria-pressed={tab==="occurrences"} onClick={()=>setTab("occurrences")}><CalendarClock size={16}/>触发历史</button>
@@ -328,19 +331,21 @@ export function ScheduleSource({work:w}:{work:Work}){
 }
 
 export function FollowUpPanel({work:w,go}:{work:Work;go:Go}){
+  const {canAutomate}=useAccess();
   const {data,error,isPending}=useScheduleData<ScheduleList>(schedulePath+"?"+query({work_id:w.id,state:"live"}));
   const active=data?.items?.find(s=>s.state==="active");
   const permitted=!w.archived&&!!w.assignee_id&&["todo","in_progress","blocked"].includes(w.status);
-  return <Section title="定时跟进" action={data?.can_manage&&<button onClick={()=>go("works/"+w.id+"/template")}><Copy size={13}/>用作定时模板</button>}>
+  const canManage=canAutomate&&data?.can_manage;
+  return <Section title="定时跟进" action={canManage&&<button onClick={()=>go("works/"+w.id+"/template")}><Copy size={13}/>用作定时模板</button>}>
     <Banner text={error?.message}/>
     {isPending?<Spin/>:data&&<>
       {data.items?.map(s=><a key={s.id} href={"#/"+base+"/"+s.id} className="schedule-linked">
         <span className="grow">{s.name}<small>{s.reason||(data.enabled?scheduleTime(s.next_fire_at,s.rule.timezone):"全局停用")}</small></span>
         <StateTag state={s.state}/><ChevronRight size={14}/>
       </a>)}
-      {!active&&<p className="muted">{!permitted?"仅待办、进行中或已阻塞且有负责人的未归档工作可启用跟进。":
-        data.can_manage?"保留本 Work 的编号和讨论，定时请负责人继续处理。":"当前没有启用的跟进。仅管理员可配置。"}</p>}
-      {data.can_manage&&permitted&&<div className="actions">
+      {!active&&<p className="muted">{!canManage?"当前没有启用的跟进。":!permitted?"仅待办、进行中或已阻塞且有负责人的未归档工作可启用跟进。":
+        "保留本 Work 的编号和讨论，定时请负责人继续处理。"}</p>}
+      {canManage&&permitted&&<div className="actions">
         {active?<button onClick={()=>go(base+"/"+active.id+"/edit")}><Pencil size={13}/>编辑跟进</button>:
           <button onClick={()=>go("works/"+w.id+"/follow-up")}><Repeat size={14}/>定时跟进本 Work</button>}
       </div>}

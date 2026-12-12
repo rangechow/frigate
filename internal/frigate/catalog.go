@@ -94,7 +94,7 @@ func createAgent(st *State, s Spec) (AgentView, error) {
 		return AgentView{}, err
 	}
 	t := now()
-	a := Agent{ID: id(), Revision: 1, Created: t}
+	a := Agent{ID: id(), Revision: 1, Created: t, CreatedBy: actorName(st), UpdatedBy: actorName(st)}
 	st.Agents[a.ID] = a
 	st.Drafts[a.ID] = Draft{AgentID: a.ID, Spec: s, Revision: 1, Updated: t}
 	return agentView(st, a), nil
@@ -123,9 +123,10 @@ func publish(st *State, aid string, expected int) (Version, error) {
 	if prev.ID != "" && reflect.DeepEqual(prev.Spec, d.Spec) {
 		return prev, nil
 	}
-	v := Version{ID: id(), AgentID: aid, Number: prev.Number + 1, Schema: 1, Spec: d.Spec, Published: now()}
+	v := Version{ID: id(), AgentID: aid, PublishedBy: actorName(st), Number: prev.Number + 1, Schema: 1, Spec: d.Spec, Published: now()}
 	st.Versions[v.ID] = v
 	a.Published = v.ID
+	a.UpdatedBy = actorName(st)
 	a.Revision++
 	d.Base = v.ID
 	st.Agents[aid] = a
@@ -159,6 +160,7 @@ func archiveAgent(st *State, a Agent, archive bool) error {
 		}
 	}
 	a.Archived = archive
+	a.UpdatedBy = actorName(st)
 	a.Revision++
 	st.Agents[a.ID] = a
 	return nil
@@ -189,8 +191,27 @@ func checkTeam(st *State, t *Team) error {
 	}
 	return nil
 }
+func actorName(st *State) string {
+	p := st.Principal
+	if p.Name != "" {
+		return p.Name
+	}
+	if p.ID == "shared" && st.Access.Mode != "" {
+		return "自动化"
+	}
+	if u, ok := st.Access.Accounts[p.ID]; ok {
+		return u.Name
+	}
+	if strings.HasPrefix(p.ID, "open:") {
+		return "共享管理员"
+	}
+	if p.ID != "" {
+		return p.ID
+	}
+	return "系统"
+}
 func activity(st *State, work, team, run, kind, detail string) {
-	a := Activity{ID: id(), WorkID: work, TeamID: team, RunID: run, Type: kind, Detail: detail, Created: now()}
+	a := Activity{ID: id(), ActorName: actorName(st), WorkID: work, TeamID: team, RunID: run, Type: kind, Detail: detail, Created: now()}
 	st.Activities[a.ID] = a
 }
 func decode[T any](raw json.RawMessage) (T, error) {

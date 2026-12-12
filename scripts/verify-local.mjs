@@ -10,6 +10,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, realpathSync, rmSy
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { checkAdministrator } from './installation/check.mjs'
 import { mockProvider } from '../runtime/test/provider.mjs'
 
 const browser = process.argv.includes('--browser')
@@ -92,7 +93,7 @@ try {
   }else{
     let cookie=''
     const api=async(path,data,method=data?'POST':'GET')=>{
-      const res=await fetch(base+'/api/'+path,{method,headers:{cookie,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined})
+      const res=await fetch(base+'/api/'+path,{method,headers:{cookie,'Content-Type':'application/json','Idempotency-Key':randomUUID()},body:data?JSON.stringify(data):undefined})
       if(res.headers.has('set-cookie'))cookie=res.headers.get('set-cookie').split(';')[0]
       const raw=await res.text()
       assert(!raw.includes(fakeKey),'secret in response')
@@ -110,7 +111,8 @@ try {
       }
       throw Error('Timed out '+path)
     }
-    await api('auth/login',{password})
+    const credentials={username:'fixture',password:randomUUID()}
+    await checkAdministrator(api,password,credentials)
     await api('settings/credentials',{name:'fixture',ref:'cred',purpose:'model',source:'environment',source_ref:'LOCAL_TEST_ONLY',endpoint})
     await api('settings/providers',{name:'Local',ref:'local',credential_ref:'cred',endpoint})
     await api('settings/models',{name:'Model',ref:'chat',provider_ref:'local',model_id:'frigate-test'})
@@ -120,7 +122,7 @@ try {
     if(mirrorTest){
       const verify=spawn(process.execPath,['scripts/verify-deployment.mjs'],{stdio:'inherit',env:{
         PATH:process.env.PATH,HOME:root,FRIGATE_ACCEPTANCE:'remote-read-only',FRIGATE_TEST_URL:base,
-        FRIGATE_TEST_ENVIRONMENT:'test',FRIGATE_TEST_MODEL:'chat',FRIGATE_ADMIN_PASSWORD:password,
+        FRIGATE_TEST_ENVIRONMENT:'test',FRIGATE_TEST_MODEL:'chat',FRIGATE_TEST_USERNAME:credentials.username,FRIGATE_TEST_PASSWORD:credentials.password,
         FRIGATE_TEST_MARKER_FILE:'sample.txt',FRIGATE_TEST_MARKER:'FROM_SFTP_'+mirror.marker,
       }})
       assert.equal((await once(verify,'exit'))[0],0)

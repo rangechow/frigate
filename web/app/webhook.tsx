@@ -4,7 +4,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Check, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, History, RefreshCw, RotateCw, Settings2, Webhook } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Back, Badge, Banner, Empty, Field, Go, Header, Section, Spin, useSave } from "./components";
-import { api, Page, priorities, query, states, Team, WebhookInput, WebhookTemplate, Work } from "./data";
+import { api, Page, priorities, query, states, Team, useAccess, useFilterState, WebhookInput, WebhookTemplate, Work } from "./data";
 
 type Config = WebhookTemplate & {
   revision:number; enabled:boolean; require_secret:boolean; keywords:string[]; ignore_case:boolean;
@@ -14,6 +14,7 @@ type Delivery = {
   receipt_id:string; created_at:string; bytes:number; status:string; reason?:string; work_id?:string; identifier?:string;
 };
 type Overview = {
+  updated_by?:string;
   can_manage:boolean; config?:Config; path?:string; cooldown_until?:string; pending:number;
   blockers:Pick<Work,"id"|"identifier"|"title"|"archived"|"status">[];
   stats:Record<string,number>; records:Page<Delivery>;
@@ -109,6 +110,7 @@ function OverviewPanel({data,refresh,busy,go}:{data:Overview;refresh:()=>void;bu
         <div key={key}><dt>{key==="cooldown"?"冷却丢弃":key==="unfinished_work"?"未结束拦截":outcome[key]}</dt><dd>{count(s[key]||0)}</dd></div>)}
     </dl>
     <small>按当前保留的投递记录统计</small>
+    {data.updated_by&&<div className="property"><span>最后修改人</span><span>{data.updated_by}</span></div>}
     {activeCooldown&&<p className="notice">冷却至 {time(until)}</p>}
     {(config?.block_unfinished||!config)&&!!(pending||blockers?.length)&&<div className="hook-blockers">
       <h3>未结束的 Webhook 工作</h3>
@@ -118,6 +120,20 @@ function OverviewPanel({data,refresh,busy,go}:{data:Overview;refresh:()=>void;bu
       </button>)}
     </div>}
   </Section>;
+}
+
+function WebhookRules({config:c}:{config:Config}){
+  return <div className="stack">
+    <Section title="过滤与触发">
+      <div className="property"><span>接收状态</span><span>{c.enabled?"已启用":"已停用"}</span></div>
+      <div className="property"><span>独立密钥</span><span>{c.require_secret?"需要验证":"未启用"}</span></div>
+      <div className="property"><span>关键词</span><span className="pre">{c.keywords?.join("\n")||"不过滤"}</span></div>
+      {!!c.keywords?.length&&<div className="property"><span>匹配方式</span><span>{c.ignore_case?"忽略大小写":"区分大小写"}</span></div>}
+      <div className="property"><span>触发冷却</span><span>{c.cooldown_seconds?c.cooldown_seconds+" 秒":"未启用"}</span></div>
+      <div className="property"><span>未结束拦截</span><span>{c.block_unfinished?"有未结束的 Webhook 工作时忽略新消息":"未启用"}</span></div>
+    </Section>
+    <Section title="Work 模板"><Template value={c}/></Section>
+  </div>;
 }
 
 function WebhookEditor({config,path,endpoint,overview}:{config:Config;path:string;endpoint:string;overview:React.ReactNode}){
@@ -281,7 +297,8 @@ function DeliveryHistory({endpoint,go}:{endpoint:string;go:Go}){
 }
 
 export function TeamWebhook({team,go}:{team:Team;go:Go}){
-  const [showRecords,setShowRecords]=useState(false);
+  const {canAutomate}=useAccess();
+  const [showRecords,setShowRecords]=useFilterState("webhook.records",false);
   const endpoint=`/teams/${team.id}/webhook`;
   const result=useQuery({
     queryKey:["workspace","default",endpoint],queryFn:()=>api<Overview>(endpoint),
@@ -289,8 +306,8 @@ export function TeamWebhook({team,go}:{team:Team;go:Go}){
   });
   const data=result.data;
   const config=data?.config;
-  const canEdit=data?.can_manage&&config&&data.path&&!team.archived;
-  const history=showRecords||!canEdit;
+  const canEdit=canAutomate&&data?.can_manage&&config&&data.path&&!team.archived;
+  const history=showRecords||!config;
   const overview=data&&<OverviewPanel data={data} go={go} refresh={()=>void result.refetch()} busy={result.isFetching}/>;
   return <div className="settings-view">
     <Back onClick={()=>go(`teams/${team.id}`)}>团队详情</Back>
@@ -299,12 +316,14 @@ export function TeamWebhook({team,go}:{team:Team;go:Go}){
     <Banner text={result.error?.message}/>
     {result.isPending&&<Spin/>}
     {data&&<>
-      {canEdit?<div className="view-strip">
+      {team.archived&&<p className="notice">此 Team 已归档，Webhook 暂停接收。</p>}
+      {config&&<div className="view-strip">
         <div className="status-tabs" role="group" aria-label="Webhook 页面">
           <button aria-pressed={!history} onClick={()=>setShowRecords(false)}><Settings2 size={15}/>接收配置</button>
           <button aria-pressed={history} onClick={()=>setShowRecords(true)}><History size={15}/>投递记录</button>
         </div>
-      </div>:<p className="notice">{team.archived?"此 Team 已归档，Webhook 暂停接收。":<>仅管理员可以查看地址和修改配置。<a href="#/settings">前往设置</a></>}</p>}
+      </div>}
+      {!history&&config&&!canEdit&&<div className="hook-edit"><WebhookRules config={config}/><aside className="stack">{overview}</aside></div>}
       {canEdit&&<div hidden={history}>
         <WebhookEditor endpoint={endpoint} config={config} path={data.path!} overview={overview}/>
       </div>}

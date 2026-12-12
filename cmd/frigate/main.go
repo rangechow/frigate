@@ -72,6 +72,16 @@ func run() error {
 	if err := server.ConfigureSettings(); err != nil {
 		return err
 	}
+	if err := server.InitializeAccess(ctx, host == "localhost" || net.ParseIP(host).IsLoopback()); err != nil {
+		return err
+	}
+	defer server.CloseAccess()
+	if len(os.Args) > 1 {
+		if len(os.Args) == 3 && os.Args[1] == "recover-admin" {
+			return server.RecoverAdmin(ctx, os.Args[2], os.Stdout)
+		}
+		return errors.New("usage: frigate [recover-admin USERNAME]")
+	}
 	static := os.Getenv("FRIGATE_WEB_ROOT")
 	if static == "" {
 		static = "web/out"

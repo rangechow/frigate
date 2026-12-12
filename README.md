@@ -9,7 +9,7 @@ Frigate 是一个可自托管的 AI 智能体协作工作台。你可以在浏�
 | **Agents** | 编写提示词，选择模型、技能和执行环境，在独立会话中测试草稿并发布版本。 |
 | **Teams** | 指定队长和成员职责，查看团队进度，也可以用 [Webhook](docs/team-webhook.md) 接收业务数据并自动派发工作。 |
 | **Works** | 立即派发或[定时安排工作](docs/work-schedules.md)，在列表或看板中跟进，补充要求、回答提问、查看日志和验收交付物。 |
-| **Settings** | 管理模型凭据和工作区，检查运行环境，核对执行结果。 |
+| **Settings** | 管理[人员与权限](docs/people-permissions.md)、模型凭据和工作区，检查运行环境，核对执行结果。 |
 
 ## 从源码安装
 
@@ -27,7 +27,7 @@ Frigate 是一个可自托管的 AI 智能体协作工作台。你可以在浏�
 "$HOME/apps/frigate/bin/frigate" start
 ```
 
-打开[本机工作台](http://127.0.0.1:8080)，按 Ctrl+C 停止。默认只开放调试。配置工作目录、检查安装或停服升级见[安装指南](docs/installation.md)。仅想体验工作台时可直接运行下面的演示。
+打开[本机工作台](http://127.0.0.1:8080)，首次按向导验证部署密码，创建个人管理员账号。按 Ctrl+C 停止。默认只开放调试。配置工作目录、检查安装或停服升级见[安装指南](docs/installation.md)。仅想体验工作台时可直接运行下面的演示。
 
 ## 🚀 本机演示
 
@@ -53,9 +53,19 @@ env -u FRIGATE_DATABASE_URL -u FRIGATE_DSH_V2_LAUNCHER \
 
 如果端口已被占用，将命令中的 `8080` 换成空闲端口，并用新端口访问工作台。按 `Ctrl+C` 停止服务。
 
+## 邀请别人浏览或协作
+
+**开放模式下，所有能进入工作台的人都拥有管理员权限。** 全新的无身份配置本机演示默认开放，仅用于可信环境。需要展示给别人时，在 **Settings → 人员与权限** 点击「开启权限管理」，先在启动终端提示的私有文件中读取一次性初始化码。已设置独立管理员密码的部署用该密码验证，已接入身份网关的部署可使用网关管理员。
+
+1. 确认首位管理员、访客可见范围和受影响执行。开启后当前浏览器自动登录，未登录的访客直接以**查看者**身份浏览，无需注册。
+2. 用无痕窗口检查展示效果。**访问者可浏览整个工作台**，包括未发布草稿、Prompt、评论、Webhook 输入和正式日志。请先检查自由文本中的敏感内容。
+3. 在人员列表添加**开发者**，单独交付临时密码。同事在原页面登录、设置个人密码后即可修改共享资源。**管理员**还可配置系统、管理人员、审批工具调用和核对异常执行。
+
+关闭权限管理需重新验证管理员，账号与角色保留。内存演示重启会清空业务和账号数据。已有数据库首次升级后可从「迁移权限」进入向导，详情见[开关、迁移与恢复](docs/people-permissions.md)。
+
 ## 在 Works 安排定时任务
 
-部署配置了管理员时，先登录管理员账号。打开 **Works → 定时任务** 查看和管理所有计划，或从以下入口开始。
+权限管理开启时，先以开发者或管理员身份登录。打开 **Works → 定时任务** 查看和管理所有计划，或从以下入口开始。
 
 | 需求 | 操作 |
 | --- | --- |
@@ -69,7 +79,7 @@ env -u FRIGATE_DATABASE_URL -u FRIGATE_DSH_V2_LAUNCHER \
 
 ## 通过 Team Webhook 派发工作
 
-1. 打开 **Teams → 团队详情 → Webhook**。入口默认停用。若部署配置了管理员，请先以管理员身份登录。
+1. 打开 **Teams → 团队详情 → Webhook**。入口默认停用。权限管理开启时，请先以开发者或管理员身份登录。
 2. 填写标题、工作要求和关键词，例如 `ERROR`。粘贴一条样例测试过滤，确认后勾选 **启用接收** 并保存。
 3. 复制地址，在调用方将其保存为 `WEBHOOK_URL`。未启用独立密钥时，持有该地址即可投递。启用后须额外携带 `Authorization: Bearer <密钥>`，密钥仅在生成时显示。
 
@@ -88,7 +98,7 @@ curl --request POST "$WEBHOOK_URL" --data-binary 'ERROR 订单服务连接超时
 在 Unix 系统上准备 Go 1.22+、Node.js 24.9+、npm 和专用 PostgreSQL 数据库。Frigate 启动时自动建表，同一数据库只运行一个调度进程。
 
 1. 按[部署指南](docs/dsh-settings.md)构建前端和 Runtime，配置数据库、独立管理员密码、模型凭据和工作目录，启动服务。
-2. 在 **Settings** 中以管理员身份登录，进入 **DSH Runtime** 检查运行环境。依次配置凭据、提供方、模型和执行环境，测试连接并设置默认值。
+2. 完成首次初始化后，以个人管理员身份登录，进入 **Settings** 中的 **DSH Runtime** 检查运行环境。依次配置凭据、提供方、模型和执行环境，测试连接并设置默认值。
 3. 在 **Agents** 中测试草稿，核对工作目录、工具权限和会话续接后发布。
 4. 部署指南中的 `FRIGATE_DSH_V2_ALLOW=debug` 仅开放调试。要向所有 Agent 和团队派发正式工作，将其改为 `FRIGATE_DSH_V2_ALLOW=debug,work` 并重启服务。
 
@@ -98,7 +108,7 @@ curl --request POST "$WEBHOOK_URL" --data-binary 'ERROR 订单服务连接超时
 | --- | --- |
 | `FRIGATE_ADDR` / `FRIGATE_WEB_ROOT` | 监听地址与静态文件目录，默认为 `127.0.0.1:8080` 和 `web/out`。 |
 | `FRIGATE_DATABASE_URL` | PostgreSQL 连接字符串。设置后优先于本机演示的 `FRIGATE_MEMORY=1`。 |
-| `FRIGATE_PASSWORD` / `FRIGATE_ADMIN_PASSWORD` | 共享访问密码与独立管理员密码，两者须不同。监听非回环地址时必须设置共享密码，并在部署入口启用 HTTPS。 |
+| `FRIGATE_PASSWORD` / `FRIGATE_ADMIN_PASSWORD` | 共享入口密码与首次初始化所用的独立管理员密码，两者须不同。监听非回环地址时必须设置共享密码，并在部署入口启用 HTTPS。 |
 | `FRIGATE_DSH_HOME` / `FRIGATE_DSH_ROOTS` | DSH 专用配置目录与允许访问的工作根目录。多个根目录用逗号分隔。 |
 | `FRIGATE_DSH_V2_LAUNCHER` / `FRIGATE_DSH_V2_ARGS` | Node.js 可执行文件与 JSON 参数数组，参数中指定 `runtime/dist/index.js` 的绝对路径。 |
 | `FRIGATE_RESOURCES` / `FRIGATE_DSH_RESOURCES` | 工作台中的资源目录与执行端的[资源映射文件](runtime/README.md)。 |
@@ -139,6 +149,7 @@ node scripts/verify-local.mjs
 node scripts/verify-webhook.mjs
 ```
 
+- **人员权限验收**先构建前后端，再运行 `node scripts/viewer-smoke.cjs`。使用两个独立浏览器会话检查开放模式、首次开启、匿名浏览、开发者激活、降级、停用和再次开启。需要 Playwright 和 Chromium，可设置 `PLAYWRIGHT` 和 `CHROME` 指定路径。
 - **Webhook 负载验收**会启动本机测试进程，使用测试执行器在 60 秒内接收 6,000 条请求，核对 5,700 条过滤记录和 300 条独立 Work。默认使用内存，设置 `FRIGATE_TEST_DATABASE_URL` 时会向该库写入数据，请使用独立的可丢弃空库。
 - **PostgreSQL 测试**会写入数据。要启用这些测试，运行 `go test` 前将 `FRIGATE_TEST_DATABASE_URL` 指向可丢弃的空库。
 - **安装测试**运行 `node --test scripts/installation/*.test.mjs`。运行 `node scripts/verify-installation.mjs` 会在临时源码副本构建两次，验证安装、脱离源码自检和升级。设置 `FRIGATE_TEST_DATABASE_URL` 时会向该库写入数据，额外验证停服升级和重启，请单独提供可丢弃的空库。
@@ -147,6 +158,7 @@ node scripts/verify-webhook.mjs
 
 ## 📚 项目文档
 
+- [人员与权限](docs/people-permissions.md)
 - [Runtime 安装与资源映射](runtime/README.md) · [本地与部署验收](docs/dsh-acceptance.md)
 - [产品需求](docs/prd.md) · [技术设计](docs/technical-design.md) · [DSH 集成设计](docs/dsh-integration.md) · [实施计划](docs/implementation-plan.md)
 - [版本与变更日志维护约定](AGENTS.md)

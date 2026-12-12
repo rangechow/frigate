@@ -36,9 +36,11 @@
    FRIGATE_DSH_ROOTS=/srv/agent-workspaces
    ```
 
-3. 运行 `"$HOME/apps/frigate/bin/frigate" start`，打开[本机工作台](http://127.0.0.1:8080)。在 Settings 登录管理员，按[部署指南](dsh-settings.md)接入凭据、模型和工作区。需要正式派发时将已有的 `FRIGATE_DSH_V2_ALLOW` 改为 `debug,work` 并重启。
+3. 运行 `"$HOME/apps/frigate/bin/frigate" start`，打开[本机工作台](http://127.0.0.1:8080)。按首次启动向导验证部署者并创建个人管理员。已有业务数据按[人员与权限说明](people-permissions.md)迁移。登录后按[部署指南](dsh-settings.md)接入凭据、模型和工作区。需要正式派发时将已有的 `FRIGATE_DSH_V2_ALLOW` 改为 `debug,work` 并重启。
 
 配置文件支持每行一个 `FRIGATE_*` 或 `DEEPSEEK_API_KEY` 键值对。整行注释用 `#` 开头。值可用成对的单引号或双引号包裹，按字面读取，不展开 `$HOME`、`~` 或命令。请勿重复定义键。自定义模型凭据变量通过进程环境注入。对外提供访问前，按[鉴权说明](dsh-settings.md)设置与管理员密码不同的共享密码和 HTTPS 入口。
+
+管理员账号失联时，先停服并备份专用数据库，再按[人员与权限中的恢复步骤](people-permissions.md#52-本地账号的生命周期)执行 `"$HOME/apps/frigate/bin/frigate" recover-admin owner`，将 `owner` 换成目标管理员用户名。
 
 ## 3 安装内容与数据边界
 
@@ -68,7 +70,7 @@
 
 - `GET /healthz` 返回 200 和 `status=ok`。该[接口](../internal/frigate/http.go)只验证存储。
 - `GET /` 返回本次构建的首页，页面引用的 JS、CSS 可加载。
-- 管理员登录后调用 `POST /api/settings/runtime/check`，轮询 `GET /api/settings/checks/{id}` 直至 `passed`。不进行模型或远端环境测试。
+- 在隔离环境初始化管理员、退出并检查匿名只读权限，再以个人管理员账号登录，调用 `POST /api/settings/runtime/check`，轮询 `GET /api/settings/checks/{id}` 直至 `passed`。不进行模型或远端环境测试。
 
 **识别当前构建。** 产品版本只读取仓库根目录的 [VERSION](../VERSION)。安装清单另记构建标识，根据参与构建的源文件、依赖清单和锁文件、产品版本、工具链版本及目标平台计算。相同构建重复安装直接报告已安装。即使产品版本相同，构建标识有变化也必须显式指定 `--upgrade`。
 

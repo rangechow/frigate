@@ -1,0 +1,76 @@
+/* Access mode, current account and first-use setup */
+.access-open,.account-control,.account-trigger,.access-brand,.people-impact>p {
+  display:inline-flex;align-items:center;gap:7px;white-space:nowrap;
+}
+.access-open {font-size:12px;color:#8b4d08;border:1px solid #f4dbb2;background:#fffaec;padding:4px 9px;border-radius:8px}
+.access-open:hover {border-color:#d1a55e}
+.account-control {gap:12px}
+.account-trigger {padding:5px 9px;min-height:31px}
+.account-trigger>span {max-width:min(12vw,165px);text-overflow:ellipsis;overflow:hidden}
+.account-trigger small {padding-left:7px;border-left:1px solid var(--border)}
+.account-summary {margin:0 0 17px;overflow-wrap:anywhere}
+.access-brand {margin:0 0 20px;color:var(--ink);font-size:24px;font-weight:670;letter-spacing:-.04em}
+.access-setup {width:min(550px,94vw);margin:clamp(30px,8vh,94px) auto;padding-bottom:24px}
+.access-setup .panel.access-setup-card {padding:clamp(17px,3vw,30px);box-shadow:0 8px 38px #314a7412}
+.access-setup h1 {font-size:23px;margin-bottom:8px}
+.access-setup form {margin:20px 0 0;padding-top:18px;border-top:1px solid var(--line)}
+.access-setup .actions {margin-top:20px;justify-content:flex-end}
+.access-setup .editor-hint {margin-bottom:16px;font-size:13px;color:var(--muted)}
+.access-step {font-weight:610;margin:0 0 13px;color:#314968}
+.people-mode {display:flex;gap:16px;align-items:center}
+.people-mode p {margin-top:6px;font-size:13px;line-height:1.65}
+.people-dialog.wide {width:min(580px,94vw)}
+.people-dialog {white-space:normal;font-size:14px;font-weight:400}
+.people-dialog .property {margin-bottom:12px;overflow-wrap:anywhere}
+.people-body {padding:19px 22px;overflow-wrap:anywhere}
+.people-option {margin:12px 0}
+.people-impact {padding:11px 14px;border:1px solid #f1ddb6;border-radius:9px;background:#fffaf1;margin-bottom:16px;color:#764409;font-size:13px}
+.people-impact>p {font-weight:560;white-space:normal}
+.people-impact ul {margin:6px 0;padding-inline-start:20px;max-height:124px;overflow:auto;font-size:12px;overflow-wrap:anywhere}
+.people-impact details {margin-top:6px}
+.people-impact small {color:#885720}
+.gateway-review {display:grid;gap:8px;margin-bottom:18px}
+.gateway-review>h3 {margin:0}
+.gateway-review label {overflow-wrap:anywhere}
+.mode-form .warning {margin-top:0}
+.mode-form .warning p {margin-top:5px}
+
+/* Searchable directory and access history */
+.people-toolbar {justify-content:space-between;margin-bottom:18px}
+.people-toolbar .segmented {margin-left:0}
+.people-filters {margin-bottom:16px}
+.people-filters .search-box {flex:1;max-width:390px}
+.people-filters>.search-box:first-child {margin-right:auto}
+.people-filters input:not([type=checkbox]),.people-filters select {padding-block:6px}
+.people-filters>input {width:141px}
+.people-table-wrap {overflow:auto}
+.people-table {border-collapse:collapse;min-width:660px;width:100%;font-size:13px}
+.people-table th,.people-table td {padding:13px 11px;text-align:left;border-bottom:1px solid var(--line);max-width:245px;overflow-wrap:anywhere}
+.people-table th {padding-block:10px;font-weight:530;color:var(--muted);background:#f5f8fd;white-space:nowrap}
+.people-table tr:hover td {background:#fafcff}
+.people-table tbody tr:last-child td {border-bottom:none}
+.people-table td>button {white-space:nowrap}
+.people-table button.text-button {white-space:normal;padding:0}
+.people-table .text-button b {max-width:135px}
+.people-table details {font-size:12px;margin-block:4px;color:var(--muted)}
+.people-table details[open] summary {color:var(--accent);margin-bottom:6px}
+.people-pager {border-top:1px solid var(--line);padding-top:13px}
+.people-pager button.icon-button {border:1px solid var(--border)}
+@media(max-width:850px){
+  .topline:has(.account-control) .sync {display:none}
+  .account-control {margin-left:auto}
+  .people-mode {gap:11px;flex-wrap:wrap;align-items:flex-start}
+  .people-mode .grow {min-width:calc(100% - 60px)}
+  .people-mode button {margin-left:53px}
+}
+@media(max-width:590px){
+  .account-control,.topline {gap:7px}
+  .account-trigger small {display:none}
+  .account-trigger>span {max-width:70px}
+  .topline .crumbs>span,.topline .crumbs>svg:first-of-type,.topline .crumbs::before {display:none}
+  .people-filters .search-box {flex-basis:100%;min-width:100%}
+  .people-filters select {min-width:0;max-width:100%;flex:1}
+  .people-filters>input {max-width:calc(50% - 18px)}
+  .people-body {padding-inline:16px}
+  .people-mode button {width:100%;margin-left:0}
+}

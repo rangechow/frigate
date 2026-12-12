@@ -43,6 +43,8 @@ type Spec struct {
 }
 
 type Agent struct {
+	CreatedBy string    `json:"created_by,omitempty"`
+	UpdatedBy string    `json:"updated_by,omitempty"`
 	ID        string    `json:"id"`
 	Published string    `json:"published_version_id,omitempty"`
 	Revision  int       `json:"revision"`
@@ -59,12 +61,13 @@ type Draft struct {
 }
 
 type Version struct {
-	ID        string    `json:"id"`
-	AgentID   string    `json:"agent_id"`
-	Number    int       `json:"version_no"`
-	Schema    int       `json:"spec_schema_version"`
-	Spec      Spec      `json:"spec"`
-	Published time.Time `json:"published_at"`
+	PublishedBy string    `json:"published_by,omitempty"`
+	ID          string    `json:"id"`
+	AgentID     string    `json:"agent_id"`
+	Number      int       `json:"version_no"`
+	Schema      int       `json:"spec_schema_version"`
+	Spec        Spec      `json:"spec"`
+	Published   time.Time `json:"published_at"`
 }
 
 type Member struct {
@@ -73,6 +76,8 @@ type Member struct {
 }
 
 type Team struct {
+	CreatedBy    string    `json:"created_by,omitempty"`
+	UpdatedBy    string    `json:"updated_by,omitempty"`
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
 	Description  string    `json:"description"`
@@ -91,6 +96,8 @@ type Reference struct {
 	Value string `json:"content_or_ref"`
 }
 type Work struct {
+	CreatedBy    string          `json:"created_by,omitempty"`
+	UpdatedBy    string          `json:"updated_by,omitempty"`
 	Schedule     *ScheduleOrigin `json:"schedule,omitempty"`
 	FollowUp     *FollowUpRef    `json:"follow_up,omitempty"`
 	Webhook      *WebhookInput   `json:"webhook,omitempty"`
@@ -127,18 +134,19 @@ type Artifact struct {
 }
 
 type Binding struct {
-	Actor     string            `json:"principal_id,omitempty"`
-	AuthScope string            `json:"permission_scope,omitempty"`
-	ID        string            `json:"id"`
-	WorkID    string            `json:"scope_work_id"`
-	Scope     string            `json:"owner_generation,omitempty"`
-	Source    string            `json:"source_binding_id,omitempty"`
-	Kind      string            `json:"kind"`
-	OwnerType string            `json:"owner_type"`
-	OwnerID   string            `json:"owner_id"`
-	Team      *Team             `json:"team_snapshot,omitempty"`
-	Versions  map[string]string `json:"versions"`
-	Created   time.Time         `json:"created_at"`
+	AuthVersion string            `json:"authorization_version,omitempty"`
+	Actor       string            `json:"principal_id,omitempty"`
+	AuthScope   string            `json:"permission_scope,omitempty"`
+	ID          string            `json:"id"`
+	WorkID      string            `json:"scope_work_id"`
+	Scope       string            `json:"owner_generation,omitempty"`
+	Source      string            `json:"source_binding_id,omitempty"`
+	Kind        string            `json:"kind"`
+	OwnerType   string            `json:"owner_type"`
+	OwnerID     string            `json:"owner_id"`
+	Team        *Team             `json:"team_snapshot,omitempty"`
+	Versions    map[string]string `json:"versions"`
+	Created     time.Time         `json:"created_at"`
 }
 
 type Mention struct {
@@ -147,6 +155,8 @@ type Mention struct {
 }
 
 type Comment struct {
+	AuthorName string            `json:"author_name,omitempty"`
+	CanEdit    bool              `json:"can_edit,omitempty"`
 	ID         string            `json:"id"`
 	WorkID     string            `json:"work_id"`
 	Parent     string            `json:"parent_comment_id,omitempty"`
@@ -164,13 +174,14 @@ type Comment struct {
 }
 
 type Activity struct {
-	ID      string    `json:"id"`
-	WorkID  string    `json:"work_id"`
-	TeamID  string    `json:"team_id,omitempty"`
-	RunID   string    `json:"run_id,omitempty"`
-	Type    string    `json:"type"`
-	Detail  string    `json:"detail"`
-	Created time.Time `json:"created_at"`
+	ActorName string    `json:"actor_name,omitempty"`
+	ID        string    `json:"id"`
+	WorkID    string    `json:"work_id"`
+	TeamID    string    `json:"team_id,omitempty"`
+	RunID     string    `json:"run_id,omitempty"`
+	Type      string    `json:"type"`
+	Detail    string    `json:"detail"`
+	Created   time.Time `json:"created_at"`
 }
 
 type DebugSession struct {
@@ -185,6 +196,9 @@ type DebugSession struct {
 }
 
 type Run struct {
+	ActorName         string          `json:"actor_name,omitempty"`
+	AuthVersion       string          `json:"authorization_version,omitempty"`
+	CanRetry          *bool           `json:"can_retry,omitempty"`
 	Schedule          *ScheduleOrigin `json:"schedule,omitempty"`
 	FollowUp          *FollowUpTarget `json:"follow_up_target,omitempty"`
 	TranscriptCleared *time.Time      `json:"transcript_cleared_at,omitempty"`
@@ -268,6 +282,7 @@ type Receipt struct {
 }
 
 type State struct {
+	Access                  AccessState
 	Schedules               map[string]WorkSchedule    `json:",omitempty"`
 	ScheduleRecords         []ScheduleRecord           `json:"-"`
 	ScheduleDisabled        bool                       `json:",omitempty"`

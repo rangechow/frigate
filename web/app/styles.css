@@ -386,6 +386,13 @@ details .row-line+button {margin-top:13px}
 .editor .panel-head {min-height:28px;margin-bottom:17px}
 .editor .panel-head h2 {font-size:15px}
 .editor .panel-head button {padding:4px 5px}
+.editor .agent-profile {align-items:flex-start;margin-bottom:18px;gap:12px}
+.agent-profile .muted {margin-top:3px}
+.inspected-capabilities .resource:first-of-type {padding-top:0;border:0}
+.inspected-capabilities .resource strong {margin-right:7px;font-size:13px;font-weight:520}
+.inspected-capabilities .resource .property {grid-template-columns:minmax(72px,40%) minmax(0,1fr)}
+.inspected-capabilities code {white-space:pre-wrap;overflow-wrap:anywhere}
+.agent-version-actions {margin-top:13px;font-size:13px}
 .avatar-input {display:flex;align-items:center;gap:12px;margin-bottom:16px}
 .avatar-input .avatar {height:42px;width:42px;border-radius:12px}
 .avatar-input .field {flex:1}

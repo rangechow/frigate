@@ -52,8 +52,24 @@ async function smoke(page) {
   };
 
   await page.goto(base.origin+"/#/settings");
-  await field("管理员密码").fill(FRIGATE_ADMIN_PASSWORD);
-  await button("登录管理界面").click();
+  const me=await (await page.request.get(base.origin+"/api/me")).json();
+  if(me.mode==="setup"){
+    await page.locator('input[name="proof"]').fill(FRIGATE_ADMIN_PASSWORD);
+    await button("验证并继续").click();
+    await page.locator('input[name="name"]').fill("本机验收");
+    await page.locator('input[name="username"]').fill("fixture");
+    const password=require("node:crypto").randomUUID();
+    await page.locator('input[name="new_password"]').fill(password);
+    await page.locator('input[name="confirm"]').fill(password);
+    await page.locator(".people-option input").check();
+    await button("创建并开启").click();
+    await tab("DSH Runtime");
+  }else{
+    await button("登录").click();
+    await modal.locator('input[name="username"]').fill(process.env.FRIGATE_TEST_USERNAME || "fixture");
+    await modal.locator('input[name="password"]').fill(process.env.FRIGATE_TEST_PASSWORD || FRIGATE_ADMIN_PASSWORD);
+    await button("登录",modal).click();
+  }
   await button("检查运行环境").waitFor();
   await checkWidth();
   assert((await page.locator(".runtime-check").innerText()).includes("协议 v2"),"Expected test-v2 launcher");
@@ -273,8 +289,9 @@ async function smoke(page) {
     await page.getByLabel("指标协议").selectOption("v2");
     await page.locator(".runtime-metrics").getByText(/已保留 [1-9]/).waitFor();
   }
-  await button("退出管理").click();
-  await field("管理员密码").waitFor();
+  await page.locator(".account-trigger").click();
+  await button("退出登录",modal).click();
+  await button("登录").waitFor();
   await checkWidth();
   assert.deepEqual(errors,[]);
   console.log("Passed Settings and authentication"+(SETTINGS_ONLY==="1"?"":", Agent, debug, approvals, questions, session resume, cancellation, retry, manual resolution, Work and Team"));

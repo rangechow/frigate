@@ -104,9 +104,9 @@ func workspaceWait(st *State, r Run, busy []Run) string {
 }
 
 func (s *Scheduler) authorize(st *State, r Run) error {
-	st.Principal = Principal{ID: r.Actor, Scope: r.AuthScope}
+	st.Principal = runPrincipal(r)
 	s.Deployment.Prepare(st)
-	if !s.Deployment.Reauthorize(st.Principal) {
+	if !canExecute(st, s.Deployment, st.Principal) {
 		return forbidden()
 	}
 	if reason := v2Waiting(st, r); reason != "" {
@@ -125,11 +125,11 @@ func (s *Scheduler) executeV2(ctx context.Context, r Run) {
 		if current.Instance != r.Instance || current.CancelRequested != nil || current.Status != "dispatched" {
 			return context.Canceled
 		}
-		if err := s.authorize(st, r); err != nil {
+		if err := s.authorize(st, current); err != nil {
 			return err
 		}
 		snapshot = st.Settings
-		plan = *r.Plan
+		plan = *current.Plan
 		plan.materialize(st)
 		return nil
 	})
@@ -139,6 +139,17 @@ func (s *Scheduler) executeV2(ctx context.Context, r Run) {
 	}
 	if err == nil {
 		env, err = s.Deployment.CredentialEnv(&State{Settings: snapshot}, snapshot.Providers[plan.Runtime.Model.Provider])
+	}
+	if err == nil {
+		// Credential resolution may block. A pending revocation must take
+		// effect before we hand the materialized plan to the launcher.
+		err = s.Store.View(ctx, func(st *State) error {
+			current := st.Runs[r.ID]
+			if current.Instance != r.Instance || current.CancelRequested != nil || current.Status != "dispatched" {
+				return context.Canceled
+			}
+			return s.authorize(st, current)
+		})
 	}
 	if err != nil {
 		terminal := Frame{Type: "failed", Code: "preparation_failed", Error: "无法准备执行计划"}
@@ -257,6 +268,9 @@ func (s *Scheduler) executeV2(ctx context.Context, r Run) {
 				return send(map[string]any{"type": "interaction_result", "request_id": f.Request, "ok": false, "result": Answer{Outcome: "cancelled"}})
 			}
 			s.Notify()
+			if x.Status == "answered" {
+				return send(map[string]any{"type": "interaction_result", "request_id": f.Request, "ok": true, "result": Answer{Outcome: "rejected"}})
+			}
 			wait.Add(1)
 			go func() { defer wait.Done(); s.awaitAnswer(answers, r, x, send) }()
 			return nil

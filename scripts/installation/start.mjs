@@ -120,9 +120,9 @@ export function startupEnvironment({ prefix, release, node, runtimeDigest }, inh
   return env
 }
 
-export async function startInstallation(options) {
+export async function startInstallation(options, args = []) {
   const env = startupEnvironment(options)
-  const child = spawn(join(options.release, 'bin/frigate'), [], {
+  const child = spawn(join(options.release, 'bin/frigate'), args, {
     cwd: options.prefix, env, stdio: 'inherit',
   })
   const forward = signal => child.kill(signal === 'SIGHUP' ? 'SIGTERM' : signal)

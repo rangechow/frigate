@@ -111,7 +111,7 @@ func (s *Server) ConfigureSettings() error {
 			return fmt.Errorf("configure FRIGATE_GATEWAY_TOKEN (32+ bytes) and FRIGATE_GATEWAY_USERS (JSON object) together")
 		}
 		for user, role := range d.gatewayUsers {
-			if !settingID.MatchString(user) || !among(role, "user", "admin", "approver", "resolver") {
+			if !settingID.MatchString(user) || !among(role, "user", "admin", "approver", "resolver", "developer", "viewer") {
 				return fmt.Errorf("invalid FRIGATE_GATEWAY_USERS entry")
 			}
 		}

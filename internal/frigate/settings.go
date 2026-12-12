@@ -221,6 +221,9 @@ func settingPage[T any](rows map[string]T, q url.Values, show func(T) T, ref fun
 	return page(data, q, ref)
 }
 func (s *Server) settingsAPI(st *State, method string, path []string, q url.Values, raw json.RawMessage) (any, error) {
+	if method == "GET" && len(path) == 2 && path[1] == "summary" {
+		return settingsSummary(st), nil
+	}
 	if st.Principal.CanResolve && method == "GET" && len(path) == 2 && path[1] == "unknown-runs" {
 		return unknownRuns(st, q), nil
 	}

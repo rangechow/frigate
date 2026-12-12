@@ -90,6 +90,8 @@ func agentAPI(st *State, method string, p []string, q url.Values, raw json.RawMe
 		}
 		d = changeSpec(d, request.Spec)
 		st.Drafts[a.ID] = d
+		a.UpdatedBy = actorName(st)
+		st.Agents[a.ID] = a
 		return d, nil
 	case method == "POST" && part == "draft" && pathPart(p, 3) == "from-version":
 		old, ok := st.Versions[v.Version]
@@ -103,6 +105,8 @@ func agentAPI(st *State, method string, p []string, q url.Values, raw json.RawMe
 		d = changeSpec(d, old.Spec)
 		d.Base = old.ID
 		st.Drafts[a.ID] = d
+		a.UpdatedBy = actorName(st)
+		st.Agents[a.ID] = a
 		return d, nil
 	case method == "POST" && part == "publish":
 		return publish(st, a.ID, v.Draft)
@@ -152,6 +156,8 @@ func teamAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 				return nil, err
 			}
 			t.ID = id()
+			t.CreatedBy = actorName(st)
+			t.UpdatedBy = t.CreatedBy
 			t.Revision = 1
 			t.Created = now()
 			t.Archived = false
@@ -206,6 +212,7 @@ func teamAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 			return nil, err
 		}
 		n.ID, n.Created, n.Archived, n.Revision = t.ID, t.Created, t.Archived, t.Revision
+		n.CreatedBy = t.CreatedBy
 		t = n
 	case method == "POST" && part == "members" && sub == "":
 		m, err := decode[Member](raw)
@@ -249,6 +256,7 @@ func teamAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 		}
 	}
 	t.Revision++
+	t.UpdatedBy = actorName(st)
 	st.Teams[t.ID] = t
 	return t, nil
 }

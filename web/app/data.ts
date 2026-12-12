@@ -1,10 +1,15 @@
 "use client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 
 export type Identity = { name: string; description: string; avatar_ref?: string; tags?: string[] };
+export type Role = "viewer"|"developer"|"admin";
 export type Operator = {
   id:string; scope:string; admin:boolean; can_manage:boolean; can_approve:boolean; can_resolve:boolean; login_enabled:boolean; protocol?:number;
+  mode:"open"|"managed"|"setup"|"legacy"; role:Role; name:string; username:string; logged_in:boolean;
+  source:"local"|"gateway"|"guest"|"open"|"legacy"; auth_version:string; access_revision:number;
+  can_write:boolean; can_automate:boolean; can_control:boolean; initialized:boolean;
+  setup_method:"password"|"code"|"gateway";
 };
 export type OptionsSchema = Record<string,{type:"string"|"boolean"|"array"|"string[]";enum?:string[]}>;
 export type ResourceBinding = { ref: string; version?: string; options?: Record<string, unknown> };
@@ -13,11 +18,12 @@ export type Spec = {
   mcp?: ResourceBinding[]; knowledge?: ResourceBinding[]; memory: ResourceBinding;
   execution: { profile?: string; target?: string; directory?: string; timeout_seconds?: number; concurrency?: number };
 };
-export type Agent = { id: string; identity: Identity; release_status: string; version_no?: number; active_runs: number; revision: number; archived: boolean; published_version_id?: string };
+type Attribution = { created_by?:string; updated_by?:string };
+export type Agent = Attribution & { id: string; identity: Identity; release_status: string; version_no?: number; active_runs: number; revision: number; archived: boolean; published_version_id?: string };
 export type Draft = { spec: Spec; revision: number; based_on_version_id?: string };
-export type Version = { id: string; spec: Spec; version_no: number; published_at: string };
+export type Version = { id: string; spec: Spec; version_no: number; published_at: string; published_by?:string };
 export type Member = { agent_id: string; role_description: string };
-export type Team = { id: string; name: string; description: string; instructions: string; avatar_ref?: string; leader_agent_id: string; members: Member[]; archived: boolean; revision: number };
+export type Team = Attribution & { id: string; name: string; description: string; instructions: string; avatar_ref?: string; leader_agent_id: string; members: Member[]; archived: boolean; revision: number };
 export type Reference = { kind: string; name: string; content_or_ref: string };
 export type Artifact = Reference & { id: string; created_at: string };
 export type Binding = { id: string; team_snapshot?: Team; versions?: Record<string, string>; version_numbers?: Record<string, number> };
@@ -30,7 +36,7 @@ export type ScheduleOrigin = {
   action:string; revision:number; scheduled_for_utc:string; dispatched_at:string;
 };
 export type FollowUp = {id:string;name:string;revision:number;state:string;work_id:string;next_fire_at?:string;timezone:string};
-export type Work = {
+export type Work = Attribution & {
   environment_ref?:string; directory?:string;
   webhook?: WebhookInput;
   schedule?: ScheduleOrigin;
@@ -61,6 +67,7 @@ export type RetryPreview = {
   operations?:{id:string;type:string;object_id:string}[];warning?:string;
 };
 export type Run = {
+  actor_name?:string;can_retry?:boolean;
   schedule?: ScheduleOrigin;
   id: string; status: string; purpose: string; work_id?: string; agent_id: string; version_no?: number; trigger_type: string;
   retry_of_run_id?: string; error?: string; result?: string; debug_message?: string; cancellation_requested_at?: string;
@@ -71,8 +78,8 @@ export type Run = {
   actual?:{resumed:boolean;session_id:string;model:string;environment_ref:string;directory:string};
   interactions?:Interaction[];triggers?:Trigger[];wait_reason?:string;resolved_by?:string;failure_reason?:string;
 };
-export type Comment = { id: string; mentions?: {id:string;type:string}[]; author_type: string; author_id?: string; parent_comment_id?: string; deleted?: boolean; content: string; comment_type: string; created_at: string; revision: number };
-export type Activity = { id: string; type: string; detail: string; created_at: string };
+export type Comment = { id: string; mentions?: {id:string;type:string}[]; author_type: string; author_id?: string; author_name?:string; can_edit?:boolean; parent_comment_id?: string; deleted?: boolean; content: string; comment_type: string; created_at: string; revision: number };
+export type Activity = { id: string; type: string; detail: string; created_at: string; actor_name?:string };
 export type Debug = { id: string; draft_revision: number; spec_snapshot: Spec; closed: boolean; created_at: string; plan_snapshot?:Selection };
 export type Resource = {
   kind:string; ref:string; version?:string; name:string; status?:string; access?:"read"|"write";
@@ -99,23 +106,64 @@ export class APIError extends Error {
   constructor(message:string, readonly status:number, readonly code?:string){super(message);}
 }
 export const requestKey=()=>globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+// Bind writes to the identity under which this tab loaded its data. A stale
+// tab must never silently perform an operation as the newly signed-in user.
+let authVersion:string|undefined;
+let epoch=0;
+export function bindIdentity(version?:string){
+  authVersion=version;
+  if(version===undefined)epoch++;
+}
+export function refreshIdentity(){
+  if("BroadcastChannel" in window){
+    const channel=new BroadcastChannel("frigate-auth");
+    channel.postMessage("changed");channel.close();
+  }
+  window.dispatchEvent(new Event("frigate-auth-changed"));
+}
 export async function api<T>(path: string, method = "GET", body?: unknown, idempotencyKey?:string): Promise<T> {
+  const requestEpoch=epoch;
   const headers: Record<string,string> = {};
   if (method !== "GET") {
+    if(authVersion===undefined)throw new APIError("正在更新登录身份，请稍后重试",409);
+    headers["X-Frigate-Authorization-Version"]=authVersion;
     headers["Content-Type"]="application/json";
     headers["Idempotency-Key"]=idempotencyKey??requestKey();
   }
   const r=await fetch("/api"+path,{method,headers,cache:"no-store",redirect:"error",body:method==="GET"?undefined:JSON.stringify(body??{})});
   if (!r.ok) {
     const data=await r.json().catch(()=>null);
+    if(path!=="/me" && [401,403,409].includes(r.status))window.dispatchEvent(new Event("frigate-auth-check"));
     const detail=Array.isArray(data?.details) ? `（${data.details.join("、")}）` : "";
     throw new APIError((data?.message ?? `请求失败 (${r.status})`)+detail,r.status,data?.code);
   }
-  return r.status===204 ? true as T : r.json() as Promise<T>;
+  const data=r.status===204?true:await r.json();
+  if(requestEpoch!==epoch)throw new APIError("已忽略上一登录会话的响应",409);
+  // React Query can notify a nested observer before the root gate. Never
+  // publish a different identity into an existing session's query cache.
+  if(path==="/me"&&authVersion!==undefined&&data.auth_version!==authVersion){
+    window.dispatchEvent(new Event("frigate-auth-changed"));
+    throw new APIError("正在重新确认访问权限",409);
+  }
+  return data as T;
 }
-export function useOperator() {
+export function useOperator(poll=false) {
   return useQuery({queryKey:["workspace","default","/me"],queryFn:()=>api<Operator>("/me"),
-    retry:false,refetchInterval:60000,refetchOnWindowFocus:"always"});
+    retry:false,refetchInterval:poll?30000:false,refetchOnWindowFocus:poll?"always":false});
+}
+export function useAccess(){
+  const operator=useOperator().data;
+  return {operator,readOnly:!operator?.can_write,canAutomate:!!operator?.can_automate,canControl:!!operator?.can_control};
+}
+// Only non-sensitive list filters survive identity changes on the current
+// route. Query data, editors and private sessions get a new React tree.
+export const FilterContext=createContext<Map<string,unknown>|null>(null);
+export function useFilterState<T>(key:string,initialValue:T){
+  const filters=useContext(FilterContext);
+  const routeKey=(typeof window==="undefined"?"":location.hash)+"|"+key;
+  const [value,setValue]=useState<T>(()=>filters?.has(routeKey)?filters.get(routeKey) as T:initialValue);
+  useEffect(()=>{filters?.set(routeKey,value);},[filters,routeKey,value]);
+  return [value,setValue] as const;
 }
 export function useData<T>(path: string, enabled = true) {
   return useQuery({queryKey:["workspace","default",path],queryFn:()=>api<T>(path),enabled,retry:false});
@@ -139,19 +187,32 @@ export function useRealtime() {
   useEffect(()=>{
     let ws:WebSocket|undefined; let timer:ReturnType<typeof setTimeout>|undefined; let disposed=false;
     let refresh:ReturnType<typeof setTimeout>|undefined;
-    const scheduleRefresh=()=>{
-      if(refresh||disposed)return;
-      refresh=setTimeout(()=>{
+    const scheduleRefresh=(urgent=false)=>{
+      if(disposed||refresh&&!urgent)return;
+      if(urgent)clearTimeout(refresh);
+      refresh=setTimeout(async ()=>{
         refresh=undefined;
-        void client.invalidateQueries({queryKey:["workspace","default"]});
-      },200);
+        await client.invalidateQueries({queryKey:["workspace","default","/me"]});
+        const me=client.getQueryData<Operator>(["workspace","default","/me"]);
+        if(!disposed && me && me.auth_version===authVersion)
+          void client.invalidateQueries({queryKey:["workspace","default"],predicate:q=>q.queryKey[2]!=="/me"});
+      },urgent?0:200);
     };
     const reconnect=()=>{
       const scheme=location.protocol==="https:"?"wss:":"ws:";
+      let authChanged=false;
       ws=new WebSocket(scheme+"//"+location.host+"/ws");
       ws.onopen=()=>{setConnected(true);scheduleRefresh();};
-      ws.onmessage=scheduleRefresh;
-      ws.onclose=()=>{if(!disposed){setConnected(false);timer=setTimeout(reconnect,1800);}};
+      ws.onmessage=event=>{
+        try{authChanged=JSON.parse(event.data)?.type==="auth:changed";}catch{/* A plain notification also triggers a refresh. */}
+        scheduleRefresh(authChanged);
+      };
+      ws.onclose=()=>{
+        if(disposed)return;
+        setConnected(false);
+        if(!authChanged)scheduleRefresh();
+        timer=setTimeout(reconnect,authChanged?100:1800);
+      };
     };
     reconnect();
     return()=>{disposed=true;clearTimeout(timer);clearTimeout(refresh);ws?.close();};

@@ -24,7 +24,7 @@ func applyAction(st *State, r Run, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.Purpose != "work" {
+	if r.Purpose != "work" || r.Reason == authorizationRevoked {
 		return nil, forbidden()
 	}
 	if norm(q.Key) == "" || len(q.Key) > 160 {
@@ -146,7 +146,7 @@ func applyTool(st *State, r Run, raw json.RawMessage) (string, any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if r.Purpose != "work" || r.Status != "running" || r.Observation != "" {
+	if r.Purpose != "work" || r.Status != "running" || r.Observation != "" || r.Reason == authorizationRevoked {
 		return "", nil, forbidden()
 	}
 	w := st.Works[r.WorkID]

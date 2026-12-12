@@ -6,8 +6,9 @@ import { exclusive, installed, requireNode, validateFiles } from './shared.mjs'
 async function main() {
   requireNode()
   const [action, ...extra] = process.argv.slice(2)
-  if (extra.length || !['start', 'check'].includes(action)) {
-    throw Error('用法为 bin/frigate start 或 bin/frigate check')
+  const recover = action === 'recover-admin'
+  if (recover ? extra.length !== 1 : extra.length || !['start', 'check'].includes(action)) {
+    throw Error('用法为 bin/frigate start、bin/frigate check 或 bin/frigate recover-admin 用户名')
   }
   const release = dirname(import.meta.dirname)
   const prefix = resolve(release, '../..')
@@ -19,10 +20,10 @@ async function main() {
     validateFiles(release)
     console.log('Frigate ' + info.version)
     if (action === 'check') return checkInstallation(info)
-    await startInstallation({ ...info, prefix, release: join(prefix, 'current') })
+    await startInstallation({ ...info, prefix, release: join(prefix, 'current') }, recover ? [action, ...extra] : [])
   }
   // The installed service keeps the same lock as upgrades until the child exits.
-  if (action === 'start') await exclusive(prefix, 'start', run)
+  if (action !== 'check') await exclusive(prefix, action, run)
   else await run()
 }
 

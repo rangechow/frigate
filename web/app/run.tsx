@@ -1,9 +1,9 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
 import {scheduleTime} from "./schedule-time";
-import {ChevronDown, ShieldQuestion, MessagesSquare} from "lucide-react";
-import {date, type EventLine, type Interaction, live, type Question, type RetryPreview, type Run, useData, useOperator} from "./data";
-import {Avatar, Badge, Banner, Field, Spin, useSave} from "./components";
+import {ChevronDown, ShieldQuestion, MessagesSquare, Play} from "lucide-react";
+import {api, date, type EventLine, type FollowUp, type Interaction, live, type Preview, type Question, type RetryPreview, type Run, useAccess, useData, useOperator} from "./data";
+import {Avatar, Badge, Banner, Field, PreviewTargets, Spin, useSave} from "./components";
 
 const triggerLabels:Record<string,string>={
   scheduled_follow_up:"定时跟进",
@@ -126,6 +126,36 @@ function Request({run,request}:{run:Run;request:Interaction}){
   </form>;
 }
 
+// Redispatch belongs to the Work. It never reuses a previous operator's Run.
+export function Redispatch({workID,label="重新派发",followUp}:{workID:string;label?:string;followUp?:FollowUp}){
+  const [preview,setPreview]=useState<Preview>();
+  const [loading,setLoading]=useState(false);
+  const {save,pending,error,setError}=useSave();
+  const path="/works/"+workID+"/rerun";
+  async function check(){
+    setError("");setLoading(true);
+    try{setPreview(await api<Preview>(path+"/preview-trigger","POST"));}
+    catch(e){setError((e as Error).message);}
+    finally{setLoading(false);}
+  }
+  return <>
+    {!preview&&<button type="button" disabled={loading} onClick={()=>void check()}><Play size={13}/>{loading?"预览中…":label}</button>}
+    <Banner text={error}/>
+    {preview&&<div className="notice">
+      <p>将以当前身份启动该 Work 的现任负责人，使用新的执行会话。</p>
+      {followUp&&<p>提前派发会暂停跟进「{followUp.name}」。</p>}
+      <PreviewTargets preview={preview}/>
+      <div className="actions">
+        <button type="button" disabled={pending} onClick={()=>setPreview(undefined)}>取消</button>
+        <button type="button" className="primary" disabled={pending||!preview.targets.some(t=>t.outcome==="enqueued")} onClick={async()=>{
+          await save(path,"POST",{preview_revision:preview.preview_revision});
+          setPreview(undefined);
+        }}>确认派发</button>
+      </div>
+    </div>}
+  </>;
+}
+
 function Retry({run,close}:{run:Run;close:()=>void}){
   const {data,error,isPending}=useData<RetryPreview>("/runs/"+run.id+"/retry-preview");
   const update=useSave();
@@ -155,6 +185,9 @@ function Evidence({run:r}:{run:Run}){
   const triggers=plan?.task?.triggers??r.triggers;
   return <div className="run-evidence">
     <small>Run · {r.id}</small>
+    {r.actor_name&&<p>发起人 · {r.actor_name}</p>}
+    {!!r.version_no&&<a href={`#/agents/${r.agent_id}/v${r.version_no}`}>查看本次配置 · v{r.version_no} ↗</a>}
+    {r.work_id&&<a href={`#/works/${r.work_id}/run/${r.id}`}>打开关联 Work ↗</a>}
     {r.schedule&&<>
       <a href={"#/works/schedules/"+r.schedule.schedule_id}>{r.schedule.name} · 修订 {r.schedule.revision} ↗</a>
       <p>计划 {scheduleTime(r.schedule.scheduled_for_utc,r.schedule.timezone)}</p>
@@ -163,13 +196,13 @@ function Evidence({run:r}:{run:Run}){
     {r.protocol&&<p>协议 v{r.protocol}{plan?.runtime.profile&&" · "+plan.runtime.profile}</p>}
     {plan&&<>
       <p>计划 · {plan.runtime.model.ref} / {plan.environment.ref} · {plan.environment.access==="write"?"读写":"只读"}</p>
-      <p>{plan.environment.directory}</p>
+      {plan.environment.directory&&<p>{plan.environment.directory}</p>}
       {plan.session?.reason&&<p>会话选择 · {plan.session.reason}</p>}
     </>}
     {actual&&<>
       <p>实际 · {actual.model} / {actual.environment_ref}</p>
-      <p>{actual.directory}</p>
-      <p>{actual.resumed?"恢复会话":"新建会话"} · {actual.session_id}</p>
+      {actual.directory&&<p>{actual.directory}</p>}
+      <p>{actual.resumed?"恢复会话":"新建会话"}{actual.session_id&&" · "+actual.session_id}</p>
     </>}
     {r.accepted_at&&<p>已接收 {date(r.accepted_at)} · {r.started_at?"开始 "+date(r.started_at):"未确认开始"}</p>}
     {!!triggers?.length&&<details><summary>本轮请求 · {triggers.length}</summary>
@@ -182,7 +215,7 @@ function Evidence({run:r}:{run:Run}){
 }
 
 export function RunRow({run,focus=false}:{run:Run;focus?:boolean}) {
-  const me=useOperator().data;
+  const {operator:me,readOnly}=useAccess();
   const [open,setOpen]=useState(focus);
   const row=useRef<HTMLDivElement>(null);
   useEffect(()=>{if(focus)row.current?.scrollIntoView({block:"center"});},[focus]);
@@ -193,11 +226,11 @@ export function RunRow({run,focus=false}:{run:Run;focus?:boolean}) {
   const cleared=run.transcript_cleared_at;
   const data=useData<{items:EventLine[];next_sequence:number}>(`/runs/${run.id}/events?after_sequence=${more}`,open&&!cleared);
   const unknown=run.execution_observation==="unknown";
-  const retryable=!unknown&&run.failure_reason!=="follow_up_invalidated"&&["failed","cancelled"].includes(run.status);
-  const canRetry=run.protocol!==2||!!me&&me.id===run.principal_id&&me.scope===run.permission_scope;
+  const retryable=!readOnly&&!unknown&&run.failure_reason!=="follow_up_invalidated"&&["failed","cancelled"].includes(run.status);
+  const canRetry=run.can_retry??(!!me&&me.id===run.principal_id&&me.scope===run.permission_scope);
   const waiting=run.interactions?.filter(x=>x.status==="pending")??[];
-  const canResolve=unknown&&me?.can_resolve;
-  const canStop=live(run)&&!run.cancellation_requested_at&&!unknown;
+  const canResolve=!readOnly&&unknown&&me?.can_resolve;
+  const canStop=!readOnly&&live(run)&&!run.cancellation_requested_at&&!unknown;
   useEffect(()=>{
     if(cleared){setEvents([]);return;}
     if(!data.data)return;
@@ -221,7 +254,10 @@ export function RunRow({run,focus=false}:{run:Run;focus?:boolean}) {
     </div>
     <Banner text={error||(!run.resolved_by?run.error:undefined)}/>
     {run.wait_reason&&run.status==="queued"&&<p className="muted">{run.wait_reason}</p>}
-    {retryable&&!canRetry&&me&&<p className="muted">重试需要原执行者身份及相同的授权范围。</p>}
+    {retryable&&!canRetry&&me&&<>
+      <p className="muted">重试需要原执行者身份及有效的原授权。</p>
+      {run.work_id&&<Redispatch workID={run.work_id}/>}
+    </>}
     {cleared&&<p className="muted">执行日志已按保留策略清理 · {date(cleared)}</p>}
     {run.resolved_by&&<p className="muted">人工核对 · {run.error}</p>}
     {unknown&&<p className="muted">未取得终态，已保留执行槽位。请先核实实际执行情况。</p>}

@@ -7,6 +7,7 @@ import type { ScheduleRule } from "./schedule-time";
 import type { WorkValues } from "./work-fields";
 
 export type Schedule = {
+  created_by?:string; updated_by?:string;
   id:string; name:string; state:string; revision:number; updated_at:string;
   action:"create_work"|"follow_up"; rule:ScheduleRule; overlap?:"skip_active"|"skip_unfinished";
   template?:Omit<WorkValues,"status">; work_id?:string; instruction?:string; next_fire_at?:string;
@@ -41,8 +42,8 @@ export const schedulePath="/work-schedules";
 export function useScheduleData<T>(path:string,enabled=true){
   const operator=useOperator();
   return useQuery({
-    queryKey:["workspace","default",path,operator.data?.id,operator.data?.scope],
-    enabled:enabled&&!operator.isPending,queryFn:()=>api<T>(path),retry:false,gcTime:0,
+    queryKey:["workspace","default",path,operator.data?.id,operator.data?.auth_version],
+    enabled:enabled&&operator.isSuccess,queryFn:()=>api<T>(path),retry:false,gcTime:0,
   });
 }
 
@@ -61,7 +62,7 @@ export function useScheduleRequest() {
     setError("");
   }
   function reject(e:unknown){
-    if(e instanceof APIError&&(e.status===403||e.status===409)){
+    if(e instanceof APIError&&(e.status===401||e.status===403||e.status===409)){
       void client.invalidateQueries({queryKey:["workspace","default"]});
     }
     setError((e as Error).message);

@@ -3,10 +3,11 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity, ArrowRight, Bot, CheckCircle2, Circle, Cpu, Database, HardDrive, KeyRound,
-  LockKeyhole, LogIn, LogOut, Pencil, Plus, RefreshCw, Save, Server, ServerCog, ShieldCheck, Trash2,
+  LockKeyhole, LogIn, Pencil, Plus, RefreshCw, Save, Server, ServerCog, UsersRound, Trash2,
 } from "lucide-react";
 import { Banner, Badge, Empty, Field, Header, Section, Spin, useSave } from "./components";
-import { api, date, type Operator, useData, useOperator, usePage } from "./data";
+import { api, date, type Operator, refreshIdentity, useData, useOperator, usePage } from "./data";
+import { People } from "./people";
 import {
   type Catalog, type Check, type Credential, type EditTarget, type Environment, type Model, type Provider, type RuntimeSettings,
   checkNames, checking, entityPath, purposes, sourceNames,
@@ -19,16 +20,9 @@ export const settingsTabs=[
   {key:"models",label:"模型",icon:Cpu},
   {key:"environments",label:"执行环境",icon:Server},
   {key:"credentials",label:"凭据",icon:KeyRound},
+  {key:"people",label:"人员与权限",icon:UsersRound},
 ] as const;
 
-// Login and logout cross a permission boundary. Reload all tabs without persisting identity or query data.
-function refreshIdentity(){
-  if("BroadcastChannel" in window){
-    const channel=new BroadcastChannel("frigate-auth");
-    channel.postMessage("changed");channel.close();
-  }
-  window.location.reload();
-}
 function Login({operator}:{operator:Operator}){
   const [pending,setPending]=useState(false);
   const [error,setError]=useState("");
@@ -55,28 +49,62 @@ function Login({operator}:{operator:Operator}){
 
 export function Settings({page}:{page?:string}){
   const me=useOperator();
-  const [error,setError]=useState("");
-  const tab=settingsTabs.find(t=>t.key===page)??settingsTabs[0];
   if(me.isPending)return <Spin/>;
   if(me.isError)return <Banner text={me.error.message}/>;
   const operator=me.data;
+  const legacy=operator.mode==="legacy";
+  const tabs=settingsTabs.filter(t=>{
+    if(t.key==="people")return legacy||operator.can_manage;
+    if(t.key==="credentials")return operator.can_manage;
+    return operator.can_manage||!legacy||t.key==="runtime";
+  });
+  const tab=tabs.find(t=>t.key===page)??tabs[0];
   return <div className="settings-view">
-    <Header title="Settings" description="工作空间的 DSH 运行配置与授权">
-      {operator.can_manage&&<span className="manager-name"><ShieldCheck size={16}/>{operator.id}</span>}
-      {operator.can_manage&&operator.login_enabled&&<button onClick={async()=>{
-        try{await api("/auth/logout","POST");refreshIdentity();}catch(e){setError((e as Error).message);}
-      }}><LogOut size={15}/>退出管理</button>}
-    </Header>
-    <Banner text={error}/>
-    {!operator.can_manage?(operator.can_resolve?<UnconfirmedRuns/>:<Login operator={operator}/>):<>
-      <nav className="settings-tabs" aria-label="设置分类">
-        {settingsTabs.map(({key,label,icon:Icon})=><a key={key} href={"#/settings/"+key} aria-current={tab.key===key?"page":undefined}>
-          <Icon size={16}/>{label}
-        </a>)}
-      </nav>
-      <SettingsContent key={tab.key} page={tab.key}/>
-    </>}
+    <Header title="Settings" description={operator.can_manage?"工作空间的运行配置与人员权限":"浏览工作空间的运行环境与可用资源"}/>
+    <nav className="settings-tabs" aria-label="设置分类">
+      {tabs.map(({key,label,icon:Icon})=><a key={key} href={"#/settings/"+key} aria-current={tab.key===key?"page":undefined}>
+        <Icon size={16}/>{label}
+      </a>)}
+    </nav>
+    {tab.key==="people"?<People operator={operator}/>:
+      operator.can_manage?<SettingsContent key={tab.key} page={tab.key}/>:
+      !legacy?<SettingsSummary page={tab.key}/>:
+      operator.can_resolve?<UnconfirmedRuns/>:<Login operator={operator}/>}
   </div>;
+}
+
+// Summary data has a separate projection. Never request credentials, secret
+// sources, management-only resource metadata or health checks for a viewer.
+function SettingsSummary({page}:{page:string}){
+  const summary=useData<Omit<Catalog,"credentials">>("/settings/summary");
+  if(summary.isError)return <Banner text={summary.error.message}/>;
+  if(!summary.data)return <Spin/>;
+  const {runtime,models=[],providers=[],environments=[]}=summary.data;
+  const entries=(title:string,rows:(Environment|Provider|Model)[],defaultRef?:string)=><Section title={title} count={rows.length}>
+    {!rows.length&&<Empty title={"暂无"+title}/>}
+    {rows.map(item=><div key={item.ref} className="setting-entry">
+      <div className="entry-heading"><strong>{item.name}</strong>{item.ref===defaultRef&&<Badge tone="artifact-kind">默认</Badge>}</div>
+      <div className="muted">
+        {"kind" in item && [item.kind==="remote"?"远程":"本地",item.access==="read"?"只读":"读写",item.capacity&&("并发 "+item.capacity),item.scope==="admin"&&"仅管理员"].filter(Boolean).join(" · ")}
+        {"model_id" in item && [providers.find(p=>p.ref===item.provider_ref)?.name,item.model_id].filter(Boolean).join(" · ")}
+      </div>
+      <div className="row-line">
+        <Badge tone={item.enabled?"published":"archived"}>{item.enabled?"已启用":"已停用"}</Badge>
+        {item.last_check?.status&&<small>{checkNames[item.last_check.status]}</small>}
+      </div>
+    </div>)}
+  </Section>;
+  if(page==="models")return <div className="stack">{entries("模型提供方",providers)}{entries("模型",models,runtime.default_model_ref)}</div>;
+  if(page==="environments")return entries("执行环境",environments,runtime.default_environment_ref);
+  return <Section title="运行时概览" action={<Badge>只读</Badge>}>
+    <div className="property"><span>启动器协议</span>v{runtime.protocol}</div>
+    <div className="property"><span>运行时检查</span>{runtime.last_check?.status?checkNames[runtime.last_check.status]:"未检查"}</div>
+    {runtime.concurrency>0&&<div className="property"><span>并发上限</span>{runtime.concurrency}</div>}
+    {runtime.timeout_seconds>0&&<div className="property"><span>执行时限</span>{runtime.timeout_seconds} 秒</div>}
+    <div className="property"><span>可用模型</span><a href="#/settings/models">{models.filter(m=>m.enabled).length} 个</a></div>
+    <div className="property"><span>执行环境</span><a href="#/settings/environments">{environments.filter(e=>e.enabled).length} 个</a></div>
+    {!!runtime.last_check?.capabilities?.length&&<div className="tags">{runtime.last_check.capabilities.map(k=><Badge key={k}>{k}</Badge>)}</div>}
+  </Section>;
 }
 type PageProps={catalog:Catalog;edit:(target:EditTarget)=>void};
 function SettingsContent({page}:{page:string}){

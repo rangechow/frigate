@@ -34,6 +34,8 @@ type webhookConfig struct {
 
 // Kept out of Team, which is returned to ordinary readers and sent to agents.
 type webhookEndpoint struct {
+	UpdatedBy       string
+	UpdaterID       string
 	Config          webhookConfig
 	Key, SecretHash string
 	Until           time.Time
@@ -164,7 +166,7 @@ func buildHookRoutes(st *State) map[string]hookRoute {
 }
 
 func (s *Server) automationManager(p Principal) bool {
-	if p.CanManage {
+	if p.CanManage || p.Mode == "managed" && p.Scope == "developer" {
 		return true
 	}
 	d := s.Deployment
@@ -285,9 +287,14 @@ func (s *Server) webhookAPI(w http.ResponseWriter, r *http.Request, p Principal,
 			}
 			q.Revision++
 			h.Config = q.webhookConfig
+			h.UpdatedBy, h.UpdaterID = p.Name, p.ID
 			st.Webhooks[team] = h
 		default:
 			return missing()
+		}
+		res["updated_by"] = h.UpdatedBy
+		if p.Scope == "viewer" {
+			res["config"] = h.Config
 		}
 		if manager {
 			res["path"], res["config"] = "/hooks/"+h.Key, h.Config
@@ -305,5 +312,5 @@ func (s *Server) webhookAPI(w http.ResponseWriter, r *http.Request, p Principal,
 	if r.Method == "PUT" {
 		s.Notify()
 	}
-	reply(w, 200, res)
+	s.businessReply(w, p, 200, res)
 }

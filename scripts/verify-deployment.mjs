@@ -45,7 +45,14 @@ async function verify(){
     }
     throw Error(path+' timed out. Check status before retrying.')
   }
-  await api('auth/login',{password:required('FRIGATE_ADMIN_PASSWORD')})
+  const me=await api('me')
+  if(me.mode==='managed'){
+    await api('auth/login',{username:required('FRIGATE_TEST_USERNAME'),password:required('FRIGATE_TEST_PASSWORD')})
+  } else if(me.mode==='legacy'||!me.mode){
+    await api('auth/login',{password:required('FRIGATE_ADMIN_PASSWORD')})
+  } else {
+    assert.equal(me.mode,'open','Complete administrator setup before verifying the deployment')
+  }
   const runtime=await api('settings/runtime')
   assert.equal(runtime.protocol,2)
   const find=async(kind,ref)=>{

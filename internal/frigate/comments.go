@@ -177,6 +177,9 @@ func writeComment(st *State, w Work, q CommentWrite, actor *Run, dry bool) (any,
 		c.AuthorType = "agent"
 		c.AuthorID = actor.AgentID
 		c.RunID = actor.ID
+	} else {
+		c.AuthorID = st.Principal.ID
+		c.AuthorName = actorName(st)
 	}
 	if q.Delivery == "none" {
 		c.Kind = "note"

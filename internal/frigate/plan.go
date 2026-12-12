@@ -15,10 +15,11 @@ import (
 // Routing is transient deployment state. Persist only the route fingerprint,
 // never the executable, command arguments or a secret.
 type Routing struct {
-	Ref      [3]string
-	Profiles []string
-	Allow    []string
-	Resolver bool
+	deployment *Deployment
+	Ref        [3]string
+	Profiles   []string
+	Allow      []string
+	Resolver   bool
 }
 
 func digest(v any) string {
@@ -27,7 +28,15 @@ func digest(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 func prepareRouting(st *State, d *Deployment) {
-	route := &Routing{Profiles: d.Profiles, Resolver: d.HasResolver()}
+	route := &Routing{Profiles: d.Profiles, Resolver: d.HasResolver(), deployment: d}
+	switch st.Access.Mode {
+	case "managed":
+		route.Resolver = hasActiveAdmin(st, d)
+	case "open":
+		route.Resolver = true
+	case "setup":
+		route.Resolver = false
+	}
 	for i, prefix := range []string{"", "FRIGATE_DSH_", "FRIGATE_DSH_V2_"} {
 		if i == 0 {
 			continue
@@ -348,6 +357,56 @@ func validatePin(st *State, pin Selection, s Spec) error {
 	return nil
 }
 
+// v1 resolves resources in the external launcher, but catalog entries that
+// are explicitly administrator-only must not cross that boundary.
+func validateV1Scope(st *State, p Principal, w Work, spec Spec) error {
+	if st.Access.Mode == "" || p.Scope == "admin" {
+		return nil
+	}
+	if st.Settings.Environments[w.Environment].Scope == "admin" || st.Settings.Environments[spec.Execution.Target].Scope == "admin" {
+		return forbidden()
+	}
+	for _, resource := range st.Resources {
+		if resource.Scope != "admin" {
+			continue
+		}
+		var refs []ResourceBinding
+		switch resource.Kind {
+		case "skill", "skills":
+			refs = spec.Skills
+		case "mcp":
+			refs = spec.MCP
+		case "knowledge":
+			refs = spec.Knowledge
+		case "memory":
+			refs = []ResourceBinding{spec.Memory}
+		case "model":
+			refs = []ResourceBinding{spec.Model}
+		case "profile":
+			refs = []ResourceBinding{{Ref: spec.Execution.Profile}}
+		case "execution":
+			if w.Environment == resource.Ref {
+				return forbidden()
+			}
+			refs = []ResourceBinding{{Ref: spec.Execution.Target}}
+		}
+		for _, ref := range refs {
+			if ref.Ref == resource.Ref && (ref.Version == "" || resource.Version == "" || ref.Version == resource.Version) {
+				return forbidden()
+			}
+		}
+	}
+	return nil
+}
+
+func v1RunScope(st *State, r Run) error {
+	w := st.Works[r.WorkID]
+	if r.Input != nil && r.Input.Work != nil {
+		w = *r.Input.Work
+	}
+	return validateV1Scope(st, runPrincipal(r), w, r.Config)
+}
+
 func pinTarget(st *State, w Work, t *Target) {
 	if t.Outcome != "enqueued" {
 		return
@@ -365,6 +424,12 @@ func pinTarget(st *State, w Work, t *Target) {
 		return
 	}
 	if version == 1 {
+		for _, versionID := range b.Versions {
+			if err := validateV1Scope(st, st.Principal, w, st.Versions[versionID].Spec); err != nil {
+				t.Outcome, t.Reason = "unavailable", "执行环境或资源仅限管理员使用"
+				break
+			}
+		}
 		return
 	}
 	t.pins = st.Pins[b.ID]
@@ -432,9 +497,10 @@ func stampRun(st *State, r *Run, pin *Selection) error {
 		return err
 	}
 	r.Protocol, r.Launcher = v, ref
-	r.Actor, r.AuthScope = st.Principal.ID, st.Principal.Scope
+	r.ActorName = actorName(st)
+	r.Actor, r.AuthScope, r.AuthVersion = st.Principal.ID, st.Principal.Scope, executionVersion(st)
 	if v != 2 {
-		return nil
+		return v1RunScope(st, *r)
 	}
 	if pin == nil {
 		return invalid("resource_unresolved", "缺少执行计划")
