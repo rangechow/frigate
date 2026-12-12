@@ -9,12 +9,24 @@ import (
 
 func worksPage(st *State, q url.Values, accept func(Work) bool) any {
 	ws := things(st.Works, func(w Work) bool {
+		origin := "manual"
+		if w.Webhook != nil {
+			origin = "webhook"
+		}
 		return accept(w) && (q.Get("archived") == "true" || !w.Archived) &&
+			(q.Get("source") == "" || q.Get("source") == origin) &&
 			(q.Get("status") == "" || q.Get("status") == w.Status) &&
 			(q.Get("priority") == "" || q.Get("priority") == w.Priority) &&
 			(q.Get("assignee_id") == "" || q.Get("assignee_id") == w.AssigneeID) &&
 			(!q.Has("parent_work_id") || q.Get("parent_work_id") == w.Parent) && match(q.Get("q"), w.Identifier, w.Title, w.Description)
 	}, func(w Work) time.Time { return w.Updated }, func(w Work) string { return w.ID })
+	// Work lists only need the origin marker. Keep large input snapshots on
+	// the detail endpoint and in the actual execution context.
+	for i, w := range ws {
+		if w.Webhook != nil {
+			ws[i].Webhook = &WebhookInput{TeamID: w.Webhook.TeamID, ReceiptID: w.Webhook.ReceiptID, ReceivedAt: w.Webhook.ReceivedAt}
+		}
+	}
 	return page(ws, q, func(w Work) string { return w.ID })
 }
 func runPage(st *State, q url.Values, accept func(Run) bool) any {

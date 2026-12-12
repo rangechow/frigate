@@ -91,27 +91,28 @@ type Reference struct {
 	Value string `json:"content_or_ref"`
 }
 type Work struct {
-	Environment  string      `json:"environment_ref,omitempty"`
-	Directory    string      `json:"directory,omitempty"`
-	ID           string      `json:"id"`
-	Identifier   string      `json:"identifier"`
-	Title        string      `json:"title"`
-	Description  string      `json:"description"`
-	Acceptance   string      `json:"acceptance_criteria"`
-	Status       string      `json:"status"`
-	Priority     string      `json:"priority"`
-	AssigneeType string      `json:"assignee_type"`
-	AssigneeID   string      `json:"assignee_id"`
-	Parent       string      `json:"parent_work_id,omitempty"`
-	Binding      string      `json:"owner_binding_id,omitempty"`
-	Independent  bool        `json:"independent_binding,omitempty"`
-	Epoch        int         `json:"execution_epoch"`
-	Inputs       []Reference `json:"inputs,omitempty"`
-	Result       string      `json:"result_comment_id,omitempty"`
-	Revision     int         `json:"revision"`
-	Archived     bool        `json:"archived"`
-	Created      time.Time   `json:"created_at"`
-	Updated      time.Time   `json:"updated_at"`
+	Webhook      *WebhookInput `json:"webhook,omitempty"`
+	Environment  string        `json:"environment_ref,omitempty"`
+	Directory    string        `json:"directory,omitempty"`
+	ID           string        `json:"id"`
+	Identifier   string        `json:"identifier"`
+	Title        string        `json:"title"`
+	Description  string        `json:"description"`
+	Acceptance   string        `json:"acceptance_criteria"`
+	Status       string        `json:"status"`
+	Priority     string        `json:"priority"`
+	AssigneeType string        `json:"assignee_type"`
+	AssigneeID   string        `json:"assignee_id"`
+	Parent       string        `json:"parent_work_id,omitempty"`
+	Binding      string        `json:"owner_binding_id,omitempty"`
+	Independent  bool          `json:"independent_binding,omitempty"`
+	Epoch        int           `json:"execution_epoch"`
+	Inputs       []Reference   `json:"inputs,omitempty"`
+	Result       string        `json:"result_comment_id,omitempty"`
+	Revision     int           `json:"revision"`
+	Archived     bool          `json:"archived"`
+	Created      time.Time     `json:"created_at"`
+	Updated      time.Time     `json:"updated_at"`
 }
 
 type Artifact struct {
@@ -263,7 +264,10 @@ type Receipt struct {
 }
 
 type State struct {
-	PruneEvents   []string `json:"-"`
+	Webhooks      map[string]webhookEndpoint `json:",omitempty"`
+	HookQueue     []WebhookInput             `json:",omitempty"`
+	HookRecords   []HookRecord               `json:"-"`
+	PruneEvents   []string                   `json:"-"`
 	Occupied      map[string]EnvironmentSetting
 	Settings      SettingsState
 	Principal     Principal      `json:"-"`
@@ -292,7 +296,8 @@ type State struct {
 
 func newState() *State {
 	return &State{
-		Answers: map[string]Answer{}, Occupied: map[string]EnvironmentSetting{},
+		Webhooks: map[string]webhookEndpoint{},
+		Answers:  map[string]Answer{}, Occupied: map[string]EnvironmentSetting{},
 		Pins: map[string]map[string]Selection{}, Sessions: map[string]SessionRecord{}, Operations: map[string]Operation{}, Cleanup: map[string]CleanupJob{},
 		Agents: map[string]Agent{}, Drafts: map[string]Draft{}, Versions: map[string]Version{},
 		Teams: map[string]Team{}, Works: map[string]Work{}, Bindings: map[string]Binding{},

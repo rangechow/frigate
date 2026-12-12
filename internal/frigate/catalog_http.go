@@ -156,6 +156,7 @@ func teamAPI(st *State, method string, p []string, q url.Values, raw json.RawMes
 			t.Created = now()
 			t.Archived = false
 			st.Teams[t.ID] = t
+			st.Webhooks[t.ID] = newWebhook(t)
 			return t, nil
 		}
 	}

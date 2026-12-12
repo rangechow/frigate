@@ -33,16 +33,20 @@ type Resource struct {
 	Scope         string                  `json:"scope,omitempty"`
 }
 type Server struct {
-	Store        Store
-	Resources    []Resource
-	Password     string
-	Static       http.Handler
-	Deployment   *Deployment
-	RuntimeCheck func(context.Context, string, ExecutionPlan, map[string]string) (map[string]any, error)
-	auth         authSessions
-	vaultMu      sync.Mutex
-	mu           sync.Mutex
-	watchers     map[chan struct{}]struct{}
+	Store          Store
+	Resources      []Resource
+	Password       string
+	Static         http.Handler
+	Deployment     *Deployment
+	RuntimeCheck   func(context.Context, string, ExecutionPlan, map[string]string) (map[string]any, error)
+	auth           authSessions
+	vaultMu        sync.Mutex
+	mu             sync.Mutex
+	watchers       map[chan struct{}]struct{}
+	hookNow        func() time.Time
+	hookQueueLimit int
+	hookBatch      webhookBatcher[HookRecord]
+	hookIntake     webhookBatcher[*hookRequest]
 }
 
 func (s *Server) Notify() {
@@ -142,6 +146,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Request-ID", id())
+	if strings.HasPrefix(r.URL.Path, "/hooks/") {
+		s.receiveWebhook(w, r)
+		return
+	}
 	if r.URL.Path == "/healthz" && r.Method == "GET" {
 		if err := s.Store.View(r.Context(), func(*State) error { return nil }); err != nil {
 			reply(w, 503, map[string]string{"status": "unavailable"})
@@ -207,6 +215,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path[0] == "me" || path[0] == "auth" {
 		s.authAPI(w, r, principal, path, raw)
+		return
+	}
+	if path[0] == "teams" && pathPart(path, 2) == "webhook" {
+		// Rotation responses contain a one-time credential. Never cache them in Receipts.
+		s.webhookAPI(w, r, principal, path, raw)
 		return
 	}
 	if path[0] == "settings" && pathPart(path, 1) == "credentials" && (among(pathPart(path, 3), "secret", "operations") || r.Method == "DELETE") {

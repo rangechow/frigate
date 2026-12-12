@@ -28,6 +28,10 @@ func (s *State) event(run, kind string, payload any) {
 // Store groups domain mutations in one transaction. v1 serializes the
 // workspace aggregate, while the append-only transcript has its own table.
 type Store interface {
+	webhookRoute(key string) (hookRoute, bool)
+	RecordWebhooks(context.Context, []HookRecord) error
+	WebhookRecords(context.Context, string, string, string, int) (HookRecords, map[string]int64, error)
+	PruneWebhooks(context.Context, time.Time) error
 	View(context.Context, func(*State) error) error
 	Update(context.Context, func(*State) error) error
 	Append(context.Context, string, string, any) error
@@ -35,7 +39,10 @@ type Store interface {
 	DeleteEvents(context.Context, []string) error
 }
 
-type Postgres struct{ db *sql.DB }
+type Postgres struct {
+	db *sql.DB
+	hookIndex
+}
 
 func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 	db, err := sql.Open("postgres", dsn)
@@ -54,12 +61,20 @@ func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
   );
   CREATE INDEX IF NOT EXISTS frigate_run_event_read_idx ON frigate_run_event(run_id,sequence);
   INSERT INTO frigate_workspace(id,body) VALUES ('default','{}') ON CONFLICT DO NOTHING;
- `)
+ `+webhookSchema)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Postgres{db: db}, nil
+	p := &Postgres{db: db}
+	if err := p.View(ctx, func(st *State) error {
+		p.routes = buildHookRoutes(st)
+		return nil
+	}); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return p, nil
 }
 func (p *Postgres) Close() error { return p.db.Close() }
 
@@ -114,6 +129,8 @@ func (p *Postgres) Update(ctx context.Context, f func(*State) error) error {
 	}
 	var before, next []byte
 	var events []pendingEvent
+	var records []HookRecord
+	var routes map[string]hookRoute
 	var purged []string
 	err = readState(data, func(st *State) error {
 		before, err = json.Marshal(st)
@@ -125,6 +142,8 @@ func (p *Postgres) Update(ctx context.Context, f func(*State) error) error {
 		}
 		next, err = json.Marshal(st)
 		events = st.PendingEvents
+		records = st.HookRecords
+		routes = buildHookRoutes(st)
 		purged = st.PruneEvents
 		return err
 	})
@@ -150,7 +169,19 @@ func (p *Postgres) Update(ctx context.Context, f func(*State) error) error {
 			return e
 		}
 	}
-	return tx.Commit()
+	if len(records) > 0 {
+		if err := putWebhookRecords(ctx, tx, records); err != nil {
+			return err
+		}
+	}
+	// Publish the route snapshot in the same order as workspace commits.
+	p.hookIndex.mu.Lock()
+	defer p.hookIndex.mu.Unlock()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	p.routes = routes
+	return nil
 }
 func (p *Postgres) Append(ctx context.Context, run, kind string, data any) error {
 	b, err := json.Marshal(data)
@@ -196,9 +227,11 @@ func (p *Postgres) DeleteEvents(ctx context.Context, runs []string) error {
 
 // MemoryStore is used by the deterministic integration tests and local demo.
 type MemoryStore struct {
-	mu     sync.Mutex
-	state  []byte
-	events map[string][]Event
+	hookIndex
+	hookLog hookLog
+	mu      sync.Mutex
+	state   []byte
+	events  map[string][]Event
 }
 
 func NewMemoryStore() *MemoryStore { return &MemoryStore{events: map[string][]Event{}} }
@@ -222,7 +255,15 @@ func (m *MemoryStore) Update(ctx context.Context, f func(*State) error) error {
 		}
 		data, err := json.Marshal(s)
 		if err == nil {
+			if len(s.HookRecords) > 0 {
+				if err := m.RecordWebhooks(ctx, s.HookRecords); err != nil {
+					return err
+				}
+			}
 			m.state = data
+			m.hookIndex.mu.Lock()
+			m.routes = buildHookRoutes(s)
+			m.hookIndex.mu.Unlock()
 			for _, rid := range s.PruneEvents {
 				delete(m.events, rid)
 			}

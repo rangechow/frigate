@@ -21,8 +21,13 @@ export type Team = { id: string; name: string; description: string; instructions
 export type Reference = { kind: string; name: string; content_or_ref: string };
 export type Artifact = Reference & { id: string; created_at: string };
 export type Binding = { id: string; team_snapshot?: Team; versions?: Record<string, string>; version_numbers?: Record<string, number> };
+export type WebhookTemplate = {title:string;description:string;acceptance_criteria:string;priority:string};
+export type WebhookInput = WebhookTemplate & {
+  team_id:string;receipt_id:string;received_at:string;keywords:string[];encoding:string;body:string;
+};
 export type Work = {
   environment_ref?:string; directory?:string;
+  webhook?: WebhookInput;
   id: string; identifier: string; title: string; description: string; acceptance_criteria: string; status: Status;
   priority: string; assignee_type: string; assignee_id: string; parent_work_id?: string; inputs?: Reference[];
   owner_binding_id?: string; revision: number; archived: boolean; updated_at: string; result_comment_id?: string;

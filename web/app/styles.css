@@ -663,3 +663,45 @@ textarea.prompt {font-size:13px;line-height:1.75;min-height:216px;background:#f8
 .runtime-counters dd {margin:2px 0 0;font-size:18px;font-variant-numeric:tabular-nums;font-weight:620}
 .runtime-metrics .property {min-height:31px}
 .runtime-metrics>small {display:block;border-top:1px solid var(--line);padding-top:12px;margin-top:10px}
+
+/* Team Webhook */
+.hook-mark {color:var(--accent);margin-left:5px;vertical-align:-2px}
+.hook-edit {display:grid;grid-template-columns:minmax(0,1.8fr) minmax(292px,1fr);align-items:start;gap:16px;border:0;padding:0;margin:0;min-width:0}
+.hook-credential {display:flex;gap:6px;min-width:0}
+.hook-credential input[readonly] {flex:1;font:12px "SFMono-Regular",Consolas,monospace;background:var(--base)}
+.hook-credential button {padding:6px 9px;flex:none}
+.hook-help {margin:7px 0 15px}
+.hook-help .grow {min-width:min(200px,100%)}
+.hook-edit .field:has(+.hook-help) {margin-bottom:7px}
+.hook-edit .inline {flex-wrap:nowrap}
+.hook-edit .inline input[type=checkbox] {flex:none}
+.hook-rule {border-top:1px solid var(--line);margin-top:14px;padding-top:15px;font-size:13px}
+.hook-rule small {display:block;margin-top:5px}
+.hook-rule input[type=number] {width:87px;min-height:30px;padding-block:5px}
+.hook-save {position:sticky;bottom:12px;margin-top:15px;padding:11px 15px;background:white;border:1px solid var(--border);border-radius:12px;box-shadow:0 3px 14px #153f750d}
+.hook-save .warning {margin:0 0 10px}
+.hook-save .grow {font-size:13px;color:var(--muted)}
+.hook-secret {padding:20px;display:grid;gap:14px}
+.hook-secret code {background:var(--base);font-size:12px;border-radius:7px;padding:8px;overflow-wrap:anywhere}
+.hook-counts {grid-template-columns:repeat(3,minmax(0,1fr))}
+.hook-counts dd {font-size:clamp(14px,1.45vw,18px)}
+.hook-stats {margin:7px 0 10px;font-size:13px}
+.hook-stats>div {display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:7px 2px}
+.hook-stats dt {color:var(--muted)}
+.hook-stats dd {margin:0;font-variant-numeric:tabular-nums}
+.hook-blockers,.hook-history {overflow:auto;max-height:380px}
+.hook-history {max-height:65vh;font-size:13px}
+.hook-history time {font-variant-numeric:tabular-nums}
+.hook-history code {display:inline-block;font-size:12px;color:var(--muted);margin-top:5px;user-select:all}
+.hook-history[aria-busy=true] {opacity:.55}
+.hook-history button.text-button {color:var(--accent)}
+.hook-template {font-size:13px;margin-bottom:12px}
+.hook-template .pre {margin-block:8px}
+.hook-source {display:grid;grid-template-columns:66px minmax(0,1fr);gap:8px;font-size:13px;margin-bottom:15px}
+.hook-source span:nth-child(odd) {color:var(--muted)}
+.hook-source code {user-select:all}
+@media(max-width:760px) {
+  .hook-edit {grid-template-columns:minmax(0,1fr)}
+  .hook-save {bottom:6px;padding:10px}
+  .hook-edit .toolbar input {flex-basis:100%}
+}

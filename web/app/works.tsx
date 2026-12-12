@@ -1,10 +1,11 @@
 "use client";
 import { RunRow } from "./run";
+import { WebhookSource } from "./webhook";
 import { useRef, useState } from "react";
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpDown, ChartNoAxesColumnIncreasing,
   Check, ChevronRight, Columns3, History, List, Pencil, Play, Plus,
-  Reply, Send, Square, UserRound,
+  Reply, Send, Square, UserRound, Webhook,
 } from "lucide-react";
 import { Assignee, Priority, StatusIcon } from "./visuals";
 import { ArchiveFilter, Back, FilterSelect, SearchBox } from "./components";
@@ -27,7 +28,8 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
   const [board,setBoard]=useState(false);
   const [sort,setSort]=useState<{key:"updated_at"|"priority"|"identifier";descending:boolean}>({key:"updated_at",descending:true});
   const [archived,setArchived]=useState(false);
-  const list=usePage<Work>("/works?"+query({q:search,priority,assignee_id:assignee,archived:archived?"true":undefined}));
+  const [source,setSource]=useState("");
+  const list=usePage<Work>("/works?"+query({q:search,priority,assignee_id:assignee,archived:archived?"true":undefined,source}));
   const agents=usePage<Agent>("/agents?archived=true");
   const teams=usePage<Team>("/teams?archived=true");
   const detail=useData<Work>(`/works/${id}`,!!id&&id!=="new");
@@ -44,7 +46,7 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
     return <WorkDetail key={id} work={detail.data} go={go} choices={choices} name={name}/>;
   }
   const items=list.data??[];
-  const hasFilters=!!(search||priority||assignee||filter||archived);
+  const hasFilters=!!(search||priority||assignee||filter||archived||source);
   const rows=items.filter(w=>!filter||w.status===filter);
   const rank=Object.keys(priorities);
   rows.sort((a,b)=>{
@@ -64,7 +66,7 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
       {title}<Icon size={13}/>
     </button>;
   }
-  const clear=()=>{setSearch("");setFilter("");setAssignee("");setPriority("");setArchived(false);};
+  const clear=()=>{setSearch("");setFilter("");setAssignee("");setPriority("");setArchived(false);setSource("");};
   const selectStatus=(value:string)=>{setFilter(value===filter?"":value);};
   return <>
     <Header title="Works" count={list.data?.length}>
@@ -88,6 +90,10 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
       </FilterSelect>
       <FilterSelect label="负责人筛选" icon={UserRound} value={assignee} onChange={setAssignee}>
         <option value="">负责人</option>{choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+      </FilterSelect>
+      <FilterSelect label="创建来源" value={source} icon={Webhook} onChange={setSource}>
+        <option value="">创建来源</option><option value="manual">手动创建</option>
+        <option value="webhook">仅 Webhook</option>
       </FilterSelect>
       <ArchiveFilter checked={archived} onChange={setArchived}/>
       {hasFilters&&<button type="button" className="subtle reset-filters" onClick={clear}>清除筛选</button>}
@@ -116,7 +122,7 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
             <span>{sortHeading("priority","优先级")}</span><span>{sortHeading("updated_at","更新时间")}</span>
           </div>
           {rows.map(w=><button className="work-table-row" onClick={()=>go(`works/${w.id}`)} key={w.id}>
-            <span className="work-title"><small>{w.identifier}</small>
+            <span className="work-title"><small>{w.identifier}<WorkMarks work={w}/></small>
               <strong title={w.title}>{w.title}</strong>{w.archived&&<Archive aria-label="已归档" size={14}/>}
             </span>
             <span><Badge tone={w.status}>{states[w.status]}</Badge></span>
@@ -128,6 +134,12 @@ export function Works({id,mode,tail,go}:{id?:string;mode?:string;tail?:string;go
         </div>}
   </>;
 }
+function WorkMarks({work:w}:{work:Work}){
+  return <>
+    {w.webhook&&<Webhook size={13} className="hook-mark" aria-label="Webhook"/>}
+  </>;
+}
+
 function BoardCard({work:w,name,avatar,go}:{work:Work;name:string;avatar?:string;go:Go}){
   const {save,error,pending,setError}=useSave();
   const [moving,setMoving]=useState<{status:Status;preview:Preview}>();
@@ -136,7 +148,7 @@ function BoardCard({work:w,name,avatar,go}:{work:Work;name:string;avatar?:string
   };
   return <article className="board-card">
     <button className="text-button board-link" onClick={()=>go(`works/${w.id}`)}>
-      <span className="row-line"><Priority value={w.priority} compact/><small>{w.identifier}</small>{w.archived&&<Archive aria-label="已归档" size={13}/>}</span>
+      <span className="row-line"><Priority value={w.priority} compact/><small>{w.identifier}</small><WorkMarks work={w}/>{w.archived&&<Archive aria-label="已归档" size={13}/>}</span>
       <strong>{w.title}</strong>
       <Assignee name={name} kind={w.assignee_type} refUrl={avatar}/>
     </button>
@@ -259,7 +271,7 @@ function ReferenceForm({reference:r,onChange,remove}:{reference:Reference;onChan
   </div>;
 }
 const referenceNames:Record<string,string>={text:"文本",link:"链接",file:"文件引用",directory:"目录",report:"报告",build:"构建产物",commit:"提交",test:"测试结果",document:"文档"};
-const activityNames:Record<string,string>={work_updated:"状态更新",assignment:"分配",child_created:"新建子工作",artifact:"交付",cancel_executions:"停止执行",execution_resolved:"核实终态",action:"队长决策",no_action:"保持现状",failed:"处理失败"};
+const activityNames:Record<string,string>={work_updated:"状态更新",assignment:"分配",child_created:"新建子工作",artifact:"交付",cancel_executions:"停止执行",execution_resolved:"核实终态",action:"队长决策",no_action:"保持现状",failed:"处理失败",webhook:"Webhook 投递"};
 function ReferenceItem({value:r}:{value:Reference}){
   const url=r.kind==="link"&&/^https?:\/\//.test(r.content_or_ref);
   return <div className="item artifact"><Badge tone="artifact-kind">{referenceNames[r.kind]??r.kind}</Badge> <strong>{r.name}</strong><p className="pre">{url?<a href={r.content_or_ref} target="_blank" rel="noreferrer">{r.content_or_ref}</a>:r.content_or_ref}</p></div>;
@@ -333,6 +345,7 @@ function WorkDetail({work:w,choices,name,go}:{work:Work;choices:Choice[];name:(i
           {w.inputs?.map((r,i)=><ReferenceItem value={r} key={i}/>)}
           {children.data?.length===0&&!w.archived&&<button className="subtle add-child" onClick={()=>go(`works/new/child/${w.id}`)}><Plus size={14}/>添加子 Work</button>}
         </Section>
+        {w.webhook&&<WebhookSource input={w.webhook} teamName={name(w.webhook.team_id)}/>}
         {!!children.data?.length&&<Section title="子 Work" count={children.data.length} action={!w.archived&&<button onClick={()=>go(`works/new/child/${w.id}`)}><Plus size={14}/>添加</button>}>
           {children.data?.map(c=><button className="work-link" onClick={()=>go(`works/${c.id}`)} key={c.id}><small>{c.identifier}</small><span className="grow">{c.title}</span><Badge tone={c.status}>{states[c.status]}</Badge><small>{name(c.assignee_id)} · {records.filter(r=>r.work_id===c.id&&live(r)).length} 项执行</small></button>)}
         </Section>}

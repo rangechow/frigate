@@ -38,7 +38,7 @@ function App() {
     scope==="agents" ? agents.data?.find(a=>a.id===id)?.identity.name :
     scope==="teams" ? teams.data?.find(t=>t.id===id)?.name :
     works.data?.find(w=>w.id===id || w.identifier===id)?.identifier;
-  const leaf = id==="new" ? "新建" : mode==="edit" ? "编辑" : undefined;
+  const leaf = id==="new" ? "新建" : mode==="edit" ? "编辑" : mode==="webhook" ? "Webhook" : undefined;
 
   useEffect(()=>{
     setCompact(localStorage.getItem("frigate-compact-nav")==="true");

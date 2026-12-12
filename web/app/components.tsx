@@ -1,7 +1,7 @@
 "use client";
 import {
   Activity, Archive, ArrowLeft, Bot, CircleCheck, FileText, UsersRound,
-  History, Layers3, Search, Settings2, Sparkles, Terminal, X, type LucideIcon,
+  History, Layers3, Search, Settings2, Sparkles, Terminal, Webhook, X, type LucideIcon,
 } from "lucide-react";
 import { Avatar, Badge, EmptyIcon } from "./visuals";
 export { Avatar, Badge } from "./visuals";
@@ -83,6 +83,8 @@ const sectionIcons:Record<string,LucideIcon>={
   "所属 Team":UsersRound,"成员与职责":UsersRound,"团队 Work":Layers3,"团队指令":FileText,"队长活动":Activity,
   "身份与 Prompt":Bot,"能力配置":Settings2,"对话测试":Terminal,"队长与成员":UsersRound,
   "基本信息":FileText,"分配":UsersRound,"输入与资料":Layers3,
+  "接收地址":Webhook,"过滤与触发":Settings2,"Work 模板":FileText,"测试过滤":Terminal,
+  "接收概览":Activity,"投递记录":History,"Webhook 投递":Webhook,
 };
 export function Section({title,children,action,count,className=""}:{
   title:string;children:React.ReactNode;action?:React.ReactNode;count?:number;className?:string;

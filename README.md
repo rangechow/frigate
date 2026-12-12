@@ -7,7 +7,7 @@ Frigate 是一个可自托管的 AI 智能体协作工作台。你可以在浏�
 | 入口 | 可以做什么 |
 | --- | --- |
 | **Agents** | 编写提示词，选择模型、技能和执行环境，在独立会话中测试草稿并发布版本。 |
-| **Teams** | 指定队长和成员职责，查看团队进度。 |
+| **Teams** | 指定队长和成员职责，查看团队进度，也可以用 [Webhook](docs/team-webhook.md) 接收业务数据并自动派发工作。 |
 | **Works** | 派发工作，在列表或看板中跟进，补充要求、回答提问、查看日志和验收交付物。 |
 | **Settings** | 管理模型凭据和工作区，检查运行环境，核对执行结果。 |
 
@@ -34,6 +34,20 @@ env -u FRIGATE_DATABASE_URL -u FRIGATE_DSH_V2_LAUNCHER \
 4. 在工作详情中查看委派记录和预设的「验证报告」。状态变为 **待验收** 后，点击 **确认完成**。
 
 如果端口已被占用，将命令中的 `8080` 换成空闲端口，并用新端口访问工作台。按 `Ctrl+C` 停止服务。
+
+## 通过 Team Webhook 派发工作
+
+1. 打开 **Teams → 团队详情 → Webhook**。入口默认停用。若部署配置了管理员，请先以管理员身份登录。
+2. 填写标题、工作要求和关键词，例如 `ERROR`。粘贴一条样例测试过滤，确认后勾选 **启用接收** 并保存。
+3. 复制地址，在调用方将其保存为 `WEBHOOK_URL`。未启用独立密钥时，持有该地址即可投递。启用后须额外携带 `Authorization: Bearer <密钥>`，密钥仅在生成时显示。
+
+```sh
+curl --request POST "$WEBHOOK_URL" --data-binary 'ERROR 订单服务连接超时'
+```
+
+收到 `202` 后可在 **投递记录** 中按回执编号打开 Work。开启触发冷却会只处理时间窗口内的第一条命中消息。开启未结束工作拦截后，待验收和已阻塞的 Webhook 工作也会阻止新消息。被忽略的消息只保留投递记录，之后不会补发。
+
+部署时通过 HTTPS 暴露 `/hooks/`，在反向代理上隐藏路径中的凭证，避免将完整地址写入访问日志。请保留工作台和 `/api/` 的原有访问限制。详见[接口回执、配置和容量](docs/team-webhook.md)。
 
 ## 🔌 接入真实模型
 
@@ -90,8 +104,10 @@ go vet ./...
 go test -race ./...
 go build -o bin/frigate ./cmd/frigate
 node scripts/verify-local.mjs
+node scripts/verify-webhook.mjs
 ```
 
+- **Webhook 负载验收**会启动本机测试进程，使用测试执行器在 60 秒内接收 6,000 条请求，核对 5,700 条过滤记录和 300 条独立 Work。默认使用内存，设置 `FRIGATE_TEST_DATABASE_URL` 时会向该库写入数据，请使用独立的可丢弃空库。
 - **PostgreSQL 测试**会写入数据。要启用这些测试，运行 `go test` 前将 `FRIGATE_TEST_DATABASE_URL` 指向可丢弃的空库。
 - **macOS** 上若遇到 `LC_UUID` 错误，在 `go run`、`go test` 或 `go build` 后添加 `-ldflags=-linkmode=external`。若本机构建的服务签名无效，执行 `codesign --force --sign - bin/frigate` 后重试。
 

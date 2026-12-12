@@ -1,5 +1,6 @@
 "use client";
-import { Archive, Crown, Pencil, Plus } from "lucide-react";
+import { Archive, Crown, Pencil, Plus, Webhook } from "lucide-react";
+import { TeamWebhook } from "./webhook";
 import { ArchiveFilter, Back, SearchBox } from "./components";
 import { states } from "./data";
 import { useState } from "react";
@@ -18,6 +19,7 @@ export function Teams({id,mode,go}:{id?:string;mode?:string;go:Go}){
     if(detail.isPending)return <Spin/>;
     if(!detail.data)return <Banner text={detail.error?.message}/>;
     if(mode==="edit")return <TeamEditor key={id} initial={detail.data} agents={agents.data??[]} go={go}/>;
+    if(mode==="webhook")return <TeamWebhook key={id} team={detail.data} go={go}/>;
     return <TeamDetail key={id} team={detail.data} name={name} go={go}/>;
   }
   return <>
@@ -44,6 +46,7 @@ function TeamDetail({team:t,name,go}:{team:Team;name:(id:string)=>string;go:Go})
   return <>
     <Back onClick={()=>go("teams")}>Teams</Back>
     <Header title={t.name} description={t.description} avatar={<Avatar name={t.name} kind="team" refUrl={t.avatar_ref}/>}>
+      <button onClick={()=>go(`teams/${t.id}/webhook`)}><Webhook size={16}/>Webhook</button>
       {!t.archived&&<><button onClick={()=>go(`teams/${t.id}/edit`)}><Pencil size={15}/>编辑 Team</button><button className="primary" onClick={()=>go(`works/new/team/${t.id}`)}><Plus size={16}/>派发工作</button></>}
       <button disabled={pending} onClick={()=>void save(`/teams/${t.id}/${t.archived?"restore":"archive"}`,"POST",{expected_revision:t.revision})}><Archive size={14}/>{t.archived?"恢复":"归档"}</button>
     </Header>
@@ -62,7 +65,7 @@ function TeamDetail({team:t,name,go}:{team:Team;name:(id:string)=>string;go:Go})
       </div>
       <aside className="stack">
         <Section title="团队指令"><p className="pre">{t.instructions||"暂无指令"}</p></Section>
-        <Section title="队长活动">{activities.data?.map(a=><div className="item" key={a.id}><Badge tone={a.type}>{({action:"已安排",no_action:"保持现状",failed:"处理失败"} as Record<string,string>)[a.type]??a.type}</Badge><p>{a.detail}</p><small>{date(a.created_at)}</small></div>)}{!activities.data?.length&&<p className="muted">暂无活动</p>}</Section>
+        <Section title="队长活动">{activities.data?.map(a=><div className="item" key={a.id}><Badge tone={a.type}>{({action:"已安排",no_action:"保持现状",failed:"处理失败",webhook:"Webhook 投递"} as Record<string,string>)[a.type]??a.type}</Badge><p>{a.detail}</p><small>{date(a.created_at)}</small></div>)}{!activities.data?.length&&<p className="muted">暂无活动</p>}</Section>
       </aside>
     </div>
   </>;
