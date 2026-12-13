@@ -6,7 +6,8 @@ import {
   LockKeyhole, LogIn, Pencil, Plus, RefreshCw, Save, Server, ServerCog, UsersRound, Trash2,
 } from "lucide-react";
 import { Banner, Badge, Empty, Field, Header, Section, Spin, useSave } from "./components";
-import { api, date, type Engine, engineName, type Operator, refreshIdentity, useData, useOperator, usePage } from "./data";
+import { api, canUseChatGPT, date, type Engine, engineName, type Operator, refreshIdentity, useData, useOperator, usePage } from "./data";
+import { CodexAccount } from "./codex-account";
 import { EngineSelect } from "./resources";
 import { People } from "./people";
 import {
@@ -51,6 +52,7 @@ function Login({operator}:{operator:Operator}){
 export function Settings({page}:{page?:string}){
   const me=useOperator();
   const [selected,setSelected]=useState<Engine>("dsh");
+  const [signedIn,setSignedIn]=useState(false);
   if(me.isPending)return <Spin/>;
   if(me.isError)return <Banner text={me.error.message}/>;
   const operator=me.data;
@@ -64,6 +66,7 @@ export function Settings({page}:{page?:string}){
   const codex=operator.protocol===2&&!!operator.codex_enabled;
   const engine=codex?selected:"dsh";
   const showEngine=codex&&["runtime","models","environments"].includes(tab.key);
+  const showAccount=canUseChatGPT(operator)&&engine==="codex"&&(tab.key==="runtime"||tab.key==="models");
   return <div className="settings-view">
     <Header title="Settings" description={operator.can_manage?"工作空间的运行配置与人员权限":"浏览工作空间的运行环境与可用资源"}/>
     <nav className="settings-tabs" aria-label="设置分类">
@@ -73,10 +76,11 @@ export function Settings({page}:{page?:string}){
     </nav>
     {showEngine&&<div className="toolbar">
       <label className="inline">检查引擎 <EngineSelect label="检查引擎" value={engine} change={setSelected} enabled/></label>
-      <small>切换后显示该引擎的检查结果。Agent 的执行引擎在草稿中设置。</small>
+      <small>{canUseChatGPT(operator)&&engine==="dsh"&&tab.key!=="environments"?"选择 Codex 可登录 ChatGPT 并查看个人额度。":"切换后显示该引擎的检查结果。"}Agent 的执行引擎在草稿中设置。</small>
     </div>}
+    {showAccount&&<CodexAccount key={operator.id} onSignedIn={setSignedIn}/>}
     {tab.key==="people"?<People operator={operator}/>:
-      operator.can_manage?<SettingsContent key={tab.key} page={tab.key} engine={engine}/>:
+      operator.can_manage?<SettingsContent key={tab.key} page={tab.key} engine={engine} signedIn={showAccount&&signedIn}/>:
       !legacy?<SettingsSummary page={tab.key} engine={engine}/>:
       operator.can_resolve?<UnconfirmedRuns/>:<Login operator={operator}/>}
   </div>;
@@ -117,7 +121,8 @@ function SettingsSummary({page,engine}:{page:string;engine:Engine}){
   </Section>;
 }
 type PageProps={catalog:Catalog;edit:(target:EditTarget)=>void};
-function SettingsContent({page,engine}:{page:string;engine:Engine}){
+type EngineProps={engine:Engine;signedIn:boolean};
+function SettingsContent({page,engine,signedIn}:{page:string}&EngineProps){
   const runtime=useData<RuntimeSettings>("/settings/runtime");
   const models=usePage<Model>("/settings/models");
   const providers=usePage<Provider>("/settings/providers");
@@ -132,8 +137,8 @@ function SettingsContent({page,engine}:{page:string;engine:Engine}){
   const catalog={runtime:runtime.data,models:models.data,providers:providers.data,environments:environments.data,credentials:credentials.data};
   return <>
     {feedback&&<div role="status" className="notice">{feedback}</div>}
-    {page==="runtime"?<RuntimePage catalog={catalog} engine={engine}/>:
-      page==="models"?<ModelsPage catalog={catalog} engine={engine} edit={openEditor}/>:
+    {page==="runtime"?<RuntimePage catalog={catalog} engine={engine} signedIn={signedIn}/>:
+      page==="models"?<ModelsPage catalog={catalog} engine={engine} signedIn={signedIn} edit={openEditor}/>:
       page==="environments"?<EnvironmentsPage catalog={catalog} engine={engine} edit={openEditor}/>:
       <CredentialsPage catalog={catalog} edit={openEditor}/>}
     {target&&<SettingsEditor key={target.kind} target={target} catalog={catalog} close={()=>edit(undefined)}
@@ -176,7 +181,7 @@ function CheckControl({path,label,last,engine,confirmation,disabled}:{path:strin
 
 const codexCredential=(c:Credential)=>c.source!=="dsh"&&!!c.endpoint&&!/^https:\/\/api\.deepseek\.com\/*$/i.test(c.endpoint);
 
-function RuntimePage({catalog,engine}:{catalog:Catalog;engine:Engine}){
+function RuntimePage({catalog,engine,signedIn}:{catalog:Catalog}&EngineProps){
   const operator=useOperator().data;
   const r=catalog.runtime;
   const last=checkFor(r,engine);
@@ -188,12 +193,13 @@ function RuntimePage({catalog,engine}:{catalog:Catalog;engine:Engine}){
   const change=(patch:Partial<RuntimeSettings>)=>{setDraft({...v,...patch});setSaved(false);};
   const stale=draft&&draft.revision!==r.revision;
   const readyCredentials=credentials.filter(c=>c.purpose==="model"&&c.configured&&c.enabled&&(engine!=="codex"||codexCredential(c)));
+  const personal=engine==="codex"&&canUseChatGPT(operator);
   const modelReady=models.some(m=>m.enabled&&checkFor(m,engine)?.status==="passed");
   const environmentReady=environments.some(e=>e.enabled&&checkFor(e,engine)?.status==="passed");
   const steps=[
     {label:"检查运行时",detail:last?checkNames[last.status]:"确认版本和可用插件",link:"#runtime-check",done:last?.status==="passed"},
-    {label:"配置模型凭据",detail:readyCredentials.length?readyCredentials.length+" 份凭据可用":"关联已有授权或设置新密钥",link:"#/settings/credentials",done:!!readyCredentials.length},
-    {label:"设置模型",detail:modelReady?"连接测试通过":models.some(m=>m.enabled)?"已登记模型，请测试连接":providers.some(p=>p.enabled)?"添加受支持的模型":"先登记提供方，再添加模型",link:"#/settings/models",done:modelReady},
+    {label:"配置模型凭据",detail:signedIn?"已登录个人 ChatGPT":readyCredentials.length?readyCredentials.length+" 份凭据可用":personal?"登录 ChatGPT 或关联 API Key":"关联已有授权或设置新密钥",link:personal?"#/settings/models":"#/settings/credentials",done:signedIn||!!readyCredentials.length},
+    {label:"设置模型",detail:modelReady?"连接测试通过":models.some(m=>m.enabled&&(personal||m.auth_mode!=="chatgpt"))?"已登记模型，请测试连接":personal||providers.some(p=>p.enabled)?"添加受支持的模型":"先登记提供方，再添加模型",link:"#/settings/models",done:modelReady},
     {label:"绑定工作区",detail:environmentReady?"工作区绑定已核对":environments.some(e=>e.enabled)?"已登记环境，请检查绑定":"可选择本地或远端目录",link:"#/settings/environments",done:environmentReady},
   ];
   return <div className="split settings-runtime">
@@ -219,7 +225,7 @@ function RuntimePage({catalog,engine}:{catalog:Catalog;engine:Engine}){
           <div className="two">
             <Field label="默认模型"><select value={v.default_model_ref||""} onChange={e=>change({default_model_ref:e.target.value})}>
               <option value="">未指定</option>
-              {models.map(m=><option key={m.ref} value={m.ref} disabled={!m.enabled}>{m.name}{!m.enabled&&" · 已停用"}</option>)}
+              {models.filter(m=>m.auth_mode!=="chatgpt").map(m=><option key={m.ref} value={m.ref} disabled={!m.enabled}>{m.name}{!m.enabled&&" · 已停用"}</option>)}
             </select></Field>
             <Field label="默认环境"><select value={v.default_environment_ref||""} onChange={e=>change({default_environment_ref:e.target.value})}>
               <option value="">未指定</option>
@@ -270,17 +276,26 @@ function Name({item,isDefault}:{item:{name:string;ref:string;enabled:boolean;rev
     <small>{item.ref} · r{item.revision}</small>
   </div>;
 }
-function ModelsPage({catalog,edit,engine}:PageProps&{engine:Engine}){
+function ModelsPage({catalog,edit,engine,signedIn}:PageProps&EngineProps){
   const {runtime,models,providers,credentials}=catalog;
   const codex=engine==="codex";
+  const personal=canUseChatGPT(useOperator().data);
   const compatible=(item:Model)=>{
     const provider=providers.find(p=>p.ref===item.provider_ref);
     return credentials.some(c=>c.ref===provider?.credential_ref&&codexCredential(c));
   };
+  const test=(item:Model)=>{
+    const subscription=item.auth_mode==="chatgpt";
+    if(subscription&&!codex)return <small>请切换到 Codex 检查引擎。</small>;
+    if(subscription&&!signedIn)return <small>登录个人 ChatGPT 账号后可测试连接。</small>;
+    if(codex&&!subscription&&!compatible(item))return <small>此服务地址或凭据来源不支持 Codex。</small>;
+    return <CheckControl key={engine} engine={engine} path={entityPath("models",item.ref)} last={checkFor(item,engine)} label="测试连接" disabled={!item.enabled}
+      confirmation={"将使用 "+engineName(engine)+" 向 "+item.name+" 发送固定短消息。"+(subscription?"这会消耗个人订阅额度。":"不会使用工具，但可能产生模型费用。")+"继续测试？"}/>;
+  };
   return <div className="stack">
     <Section title="模型提供方" count={providers.length} action={<button onClick={()=>edit({kind:"providers"})}><Plus size={15}/>添加提供方</button>}>
-      {codex&&<p className="muted">Codex 需要支持 Responses API 的自定义服务地址，模型凭据须来自部署环境或由 Frigate 管理。</p>}
-      {!providers.length&&<Empty title="尚未添加提供方" detail="先绑定模型凭据，再将提供方关联到授权地址。"/>}
+      {codex&&<p className="muted">通过 API Key 使用 Codex 时，请配置支持 Responses API 的服务地址，使用部署环境或 Frigate 管理的密钥。{personal&&"个人 ChatGPT 订阅可直接添加模型。"}</p>}
+      {!providers.length&&<Empty title="尚未添加提供方" detail="使用 API Key 时，请先绑定模型凭据，再将提供方关联到授权地址。"/>}
       {!credentials.some(c=>c.configured&&c.enabled&&c.purpose==="model")&&<a href="#/settings/credentials" className="inline-link"><KeyRound size={15}/>前往配置凭据</a>}
       {providers.map(item=><div className="setting-entry" key={item.ref}>
         <div><Name item={item}/><p className="muted">{item.endpoint}</p></div>
@@ -288,16 +303,14 @@ function ModelsPage({catalog,edit,engine}:PageProps&{engine:Engine}){
         <button onClick={()=>edit({kind:"providers",item})}><Pencil size={13}/>编辑</button>
       </div>)}
     </Section>
-    <Section title="模型" count={models.length} action={<button onClick={()=>edit({kind:"models"})} disabled={!providers.some(p=>p.enabled)}><Plus size={15}/>添加模型</button>}>
-      {!models.length&&<Empty title="尚未登记模型" detail="添加提供方后，可登记模型和受支持的推理参数。"/>}
+    <Section title="模型" count={models.length} action={<button onClick={()=>edit({kind:"models"})} disabled={!personal&&!providers.some(p=>p.enabled)}><Plus size={15}/>添加模型</button>}>
+      {!models.length&&<Empty title="尚未登记模型" detail={personal?"可通过 ChatGPT Login 添加个人订阅模型，或选择提供方使用 API Key。":"添加提供方后，可登记模型和受支持的推理参数。"}/>}
       {models.map(item=><div className="setting-entry" key={item.ref}>
         <div><Name item={item} isDefault={item.ref===runtime.default_model_ref}/>
-          <p>{providers.find(p=>p.ref===item.provider_ref)?.name??item.provider_ref} · {item.model_id}</p>
+          <p>{item.auth_mode==="chatgpt"?"ChatGPT Login · 仅本人":providers.find(p=>p.ref===item.provider_ref)?.name??item.provider_ref} · {item.model_id}</p>
           {item.options_schema?.reasoning_effort?.enum&&<small>推理强度 {item.options_schema.reasoning_effort.enum.join(" / ")}</small>}
         </div>
-        {codex&&!compatible(item)?<small>此服务地址或凭据来源不支持 Codex。</small>:
-          <CheckControl key={engine} engine={engine} path={entityPath("models",item.ref)} last={checkFor(item,engine)} label="测试连接" disabled={!item.enabled}
-            confirmation={"将使用 "+engineName(engine)+" 向 "+item.name+" 发送固定短消息。不会使用工具，但可能产生模型费用。继续测试？"}/>}
+        {test(item)}
         <button onClick={()=>edit({kind:"models",item})}><Pencil size={13}/>编辑</button>
       </div>)}
     </Section>

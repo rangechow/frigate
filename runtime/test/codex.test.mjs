@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { context } from './context.mjs'
 import { mockResponses } from './responses.mjs'
@@ -37,6 +37,28 @@ test('Codex restricts model endpoints, settings and deployment entry', async t =
   c.plan.runtime.profile=''
   assert.equal((await c.run()).at(-1).code,'capability_unavailable')
   assert.equal((await c.run({env:{FRIGATE_CODEX_BIN:'/missing',FRIGATE_EXPECT_CREDENTIAL_SOURCE:'dsh'}})).at(-1).code,'credential_source_mismatch')
+})
+
+test('personal models use only the managed native provider and no API fallback', () => {
+  const model={id:'model',provider:'openai',auth_mode:'chatgpt'}
+  assert.equal(codexRoute(model).endpoint,null)
+  for (const override of [{base_url:'https://example.com/v1'},{provider:'gateway'},{auth_mode:'unknown'}]) {
+    assert.throws(()=>codexRoute({...model,...override}),{code:'credential_source_mismatch'})
+  }
+})
+
+integration('native managed mode with an empty account fails before any turn', async t => {
+  const c=context(t)
+  const key='7'.repeat(64)
+  const home=resolve(c.home,'frigate-codex-accounts',key)
+  mkdirSync(home,{recursive:true,mode:0o700})
+  c.plan.runtime={engine:'codex',profile:'',model:{id:'fixture',provider:'openai',auth_mode:'chatgpt'}}
+  const env={FRIGATE_CODEX_BIN:bin,FRIGATE_CODEX_ACCOUNT:key,FRIGATE_EXPECT_CREDENTIAL_SOURCE:'chatgpt'}
+  const mixed=await c.run({check:'model',env})
+  assert.equal(mixed[0].code,'credential_source_mismatch')
+  const out=await c.run({check:'model',env:{...env,FRIGATE_MODEL_API_KEY:undefined}})
+  assert.equal(out[0].code,'chatgpt_login_required',JSON.stringify(out))
+  assert(!existsSync(resolve(home,'config.toml')))
 })
 
 integration('Codex checks, isolated two-process resume, usage, cleanup and mismatched session', async t => {

@@ -121,6 +121,7 @@ func validEndpoint(v string) bool {
 func (s *Server) ConfigureSettings() error {
 	d := &Deployment{
 		Protocol: 1, adminPassword: os.Getenv("FRIGATE_ADMIN_PASSWORD"), gatewayToken: os.Getenv("FRIGATE_GATEWAY_TOKEN"),
+		codexAccounts:  &codexAccounts{},
 		tlsProxy:       os.Getenv("FRIGATE_TLS_PROXY") == "1",
 		Profiles:       envList("FRIGATE_DSH_PROFILES", "frigate"),
 		Endpoints:      envList("FRIGATE_MODEL_ENDPOINTS", "https://api.deepseek.com"),

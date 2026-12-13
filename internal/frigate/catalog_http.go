@@ -73,6 +73,9 @@ func agentAPI(st *State, method string, p []string, q url.Values, raw json.RawMe
 	if a.Archived && part != "restore" {
 		return nil, conflict("agent_archived", "Agent 已归档")
 	}
+	if err := checkPersonalModel(st, st.Drafts[a.ID].Spec); err != nil {
+		return nil, err
+	}
 	switch {
 	case method == "PUT" && part == "draft" && len(p) == 3:
 		request, err := decode[struct {
@@ -97,6 +100,9 @@ func agentAPI(st *State, method string, p []string, q url.Values, raw json.RawMe
 		old, ok := st.Versions[v.Version]
 		if !ok || old.AgentID != a.ID {
 			return nil, missing()
+		}
+		if err := checkPersonalModel(st, old.Spec); err != nil {
+			return nil, err
 		}
 		d := st.Drafts[a.ID]
 		if err := revision(d.Revision, v.Revision); err != nil {

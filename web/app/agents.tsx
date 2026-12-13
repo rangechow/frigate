@@ -7,7 +7,7 @@ import {
 import { ArchiveFilter, Authors, Back, FilterSelect, ReadOnlyNotice, SearchBox, WriteButton } from "./components";
 import { AgentInspector } from "./agent-inspector";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Agent, api, date, Debug, Draft, emptySpec, Engine, engineName, query, Resource, ResourceBinding, Run, Spec, Team, useAccess, useData, useFilterState, useOperator, usePage, Version } from "./data";
+import { Agent, api, canUseChatGPT, date, Debug, Draft, emptySpec, Engine, engineName, query, Resource, ResourceBinding, Run, Spec, Team, useAccess, useData, useFilterState, useOperator, usePage, Version } from "./data";
 import { Avatar, Badge, Banner, Empty, Field, Go, Header, Section, Spin, useSave } from "./components";
 
 import {available, BindingSelect, codexModel, EngineSelect, EnvironmentSelect, ResourceGuidance, ResourceSelect} from "./resources";
@@ -124,10 +124,11 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
   const original=data.data?.spec;
   const spec=local??original??emptySpec();
   const codex=spec.execution.engine==="codex";
-  const choices=resources.data?.filter(r=>r.kind==="model")??[];
-  const models=codex?choices.map(codexModel):choices;
+  const personal=canUseChatGPT(operator);
+  const choices=resources.data?.filter(r=>r.kind==="model"&&(r.auth_mode!=="chatgpt"||personal))??[];
+  const models=codex?choices.map(codexModel):choices.map(m=>m.auth_mode==="chatgpt"?{...m,status:"codex_only"}:m);
   const selectedModel=models.find(m=>spec.model.ref?m.ref===spec.model.ref&&(!spec.model.version||m.version===spec.model.version):m.default);
-  const unavailable=codex&&(legacy||!operator?.codex_enabled);
+  const unavailable=selectedModel?.status==="codex_only"||codex&&(legacy||!operator?.codex_enabled);
   const blocked=unavailable||codex&&!!resources.data&&(!selectedModel||!available(selectedModel));
   const dirty=local!==null&&JSON.stringify(local)!==JSON.stringify(original);
   const update=(part:Partial<Spec>)=>setLocal({...spec,...part});
@@ -200,7 +201,9 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
           {operator?.protocol===2&&<Field label="执行引擎">
             <EngineSelect label="执行引擎" value={spec.execution.engine} enabled={!!operator.codex_enabled} change={changeEngine}/>
             {!operator.codex_enabled?<small className={codex?"danger":""}>Codex 尚未配置，{codex?"请改用 DSH 或联系部署管理员。":"请联系部署管理员。"}</small>:
-              codex&&<small>请选择支持 Responses API 的自定义模型服务，使用部署环境或 Frigate 管理的密钥。</small>}
+              codex&&<small>{selectedModel?.auth_mode==="chatgpt"?"ChatGPT Login 使用个人订阅额度，只有你可以发起执行。":
+                personal?"可选择个人 ChatGPT 订阅，或通过 API Key 连接支持 Responses API 的服务。":
+                "请选择支持 Responses API 的自定义模型服务，使用部署环境或 Frigate 管理的密钥。"}</small>}
           </Field>}
           <BindingSelect label="模型" empty="系统默认" resources={models} binding={spec.model} showDefault legacy={legacy} change={model=>update({model})}/>
           {codex&&!unavailable&&resources.data&&!spec.model.ref&&!selectedModel&&<p className="danger">系统未指定默认模型，请选择支持 Codex 的模型。</p>}
@@ -302,7 +305,7 @@ function DebugPanel({agentId,revision,dirty,blocked,saveDraft}:{agentId?:string;
         <Badge>{plan?.environment.ref||debug.spec_snapshot.execution.target||"默认环境"}</Badge>
       </div>
       <div className="debug-summary">
-        <div>模型 · {plan?.runtime.model.id||debug.spec_snapshot.model.ref||"默认"}</div>
+        <div>模型 · {plan?.runtime.model.id||debug.spec_snapshot.model.ref||"默认"}{plan?.runtime.model.auth_mode==="chatgpt"&&" · ChatGPT Login"}</div>
         {plan?.environment.directory&&<div>目录 · {plan.environment.directory}（{plan.environment.access==="write"?"读写":"只读"}）</div>}
         <div>Skills · {debug.spec_snapshot.skills?.map(r=>r.ref).join("、")||"无"}</div>
         <div>MCP · {debug.spec_snapshot.mcp?.map(r=>r.ref).join("、")||"无"}</div>

@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 
 export type Identity = { name: string; description: string; avatar_ref?: string; tags?: string[] };
 export type Engine = "dsh"|"codex";
+export type ModelAuth = "api_key"|"chatgpt";
 export const engineName=(engine?:Engine)=>engine==="codex"?"Codex":"DSH";
 export type Role = "viewer"|"developer"|"admin";
 export type Operator = {
@@ -14,6 +15,7 @@ export type Operator = {
   can_write:boolean; can_automate:boolean; can_control:boolean; initialized:boolean;
   setup_method:"password"|"code"|"gateway";
 };
+export const canUseChatGPT=(me?:Operator)=>me?.protocol===2&&!!me.codex_enabled&&me.mode==="managed"&&me.logged_in&&me.can_manage&&me.role==="admin";
 export type OptionsSchema = Record<string,{type:"string"|"boolean"|"array"|"string[]";enum?:string[]}>;
 export type ResourceBinding = { ref: string; version?: string; options?: Record<string, unknown> };
 export type Spec = {
@@ -50,7 +52,7 @@ export type Work = Attribution & {
 };
 export type Trigger = {type:string; source?:string; content?:string; comment_id?:string; revision?:number;source_run_id?:string};
 export type Selection = {
-  runtime:{engine?:Engine;profile?:string;model:{ref:string;id:string;provider:string;version?:string};timeout_seconds?:number};
+  runtime:{engine?:Engine;profile?:string;model:{ref:string;id:string;provider?:string;version?:string;auth_mode?:ModelAuth};timeout_seconds?:number};
   environment:{ref:string;directory:string;access:string;kind:string;source:string;revision?:number};
   resource_versions?:Record<string,string>;
 };
@@ -86,7 +88,7 @@ export type Activity = { id: string; type: string; detail: string; created_at: s
 export type Debug = { id: string; draft_revision: number; spec_snapshot: Spec; closed: boolean; created_at: string; plan_snapshot?:Selection };
 export type Resource = {
   kind:string; ref:string; version?:string; name:string; status?:string; access?:"read"|"write";
-  default_directory?:string; default?:boolean; options_schema?:OptionsSchema; codex_supported?:boolean;
+  default_directory?:string; default?:boolean; options_schema?:OptionsSchema; codex_supported?:boolean; auth_mode?:ModelAuth;
 };
 export type TargetScope = {agent_id?:string;agent_name?:string;reason?:string;engine?:Engine;environment_ref?:string;directory?:string;access?:string;model_ref?:string;environment_source?:string};
 export type Target = TargetScope & {version_no?:number;source?:string;outcome:string;context_ref?:string;members?:TargetScope[]};

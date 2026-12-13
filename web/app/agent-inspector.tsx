@@ -70,6 +70,7 @@ function Capabilities({spec:s,resources}:{spec:Spec;resources:Resource[]}){
   return <Section title="能力配置" className="capabilities inspected-capabilities">
     <details open><summary><Cpu className="cap-icon model" size={16}/>模型设置<span>{s.model.ref||"系统默认"}</span></summary>
       {(operator?.protocol===2||e.engine==="codex")&&<div className="property"><span>执行引擎</span><span>{engineName(e.engine)}</span></div>}
+      {model&&e.engine==="codex"&&<div className="property"><span>认证方式</span><span>{model.auth_mode==="chatgpt"?"ChatGPT Login":"API Key"}</span></div>}
       <BindingInfo binding={s.model} resource={model} empty="系统默认"/>
     </details>
     {groups.map(({key,title,kind,Icon})=><details key={key}>

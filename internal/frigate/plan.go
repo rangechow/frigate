@@ -92,6 +92,7 @@ func routeFor(st *State, purpose, aid, team string) (int, string, error) {
 
 type RuntimeModel struct {
 	Ref              string         `json:"ref"`
+	AuthMode         string         `json:"auth_mode,omitempty"`
 	Version          string         `json:"version"`
 	Provider         string         `json:"provider"`
 	ProviderRevision int            `json:"provider_revision"`
@@ -104,6 +105,9 @@ type PlanRuntime struct {
 	Profile string       `json:"profile"`
 	Model   RuntimeModel `json:"model"`
 	Timeout int          `json:"timeout_seconds"`
+	// Local controls for checks only. Do not send them in the wire plan.
+	checkID        string
+	cleanupChatGPT bool
 }
 type PlanEnvironment struct {
 	Ref       string `json:"ref"`
@@ -177,6 +181,7 @@ type CleanupJob struct {
 	DebugID, SessionID, Launcher, Status string
 	Next                                 time.Time
 	Attempts                             int
+	ChatGPT                              bool `json:",omitempty"`
 }
 
 // An omitted engine is the original DSH behavior. Leave it omitted when
@@ -201,25 +206,41 @@ func validateEngine(st *State, execution Execution) error {
 
 func modelFor(st *State, b ResourceBinding, engine string) (RuntimeModel, error) {
 	s := st.Settings
+	explicit := b.Ref != ""
 	if b.Ref == "" {
 		b.Ref = s.Runtime.DefaultModel
 	}
 	m := s.Models[b.Ref]
 	p := s.Providers[m.Provider]
-	if !m.Enabled || !p.Enabled || m.ModelID == "" || b.Version != "" && b.Version != strconv.Itoa(m.Revision) {
+	if !m.Enabled || m.ModelID == "" || b.Version != "" && b.Version != strconv.Itoa(m.Revision) {
 		return RuntimeModel{}, invalid("resource_unresolved", "模型或提供方不可用，请在设置中核对")
 	}
-	c := s.Credentials[p.Credential]
-	if !c.Enabled || !c.Configured || c.PendingOperation != "" {
-		return RuntimeModel{}, invalid("credential_unavailable", "模型凭据不可用，请联系管理员")
+	model := RuntimeModel{Ref: m.Ref, Version: strconv.Itoa(m.Revision), ID: m.ModelID, Options: b.Options}
+	if m.AuthMode == "chatgpt" {
+		if !ownsChatGPTModel(st, m) {
+			return RuntimeModel{}, forbidden()
+		}
+		if !explicit || engine != "codex" || m.Provider != "" {
+			return RuntimeModel{}, invalid("invalid_model", "ChatGPT 登录模型仅限 Codex Agent 显式选择")
+		}
+		model.AuthMode, model.Provider = "chatgpt", "openai"
+	} else {
+		if !among(m.AuthMode, "", "api_key") || !p.Enabled {
+			return RuntimeModel{}, invalid("resource_unresolved", "模型或提供方不可用，请在设置中核对")
+		}
+		c := s.Credentials[p.Credential]
+		if !c.Enabled || !c.Configured || c.PendingOperation != "" {
+			return RuntimeModel{}, invalid("credential_unavailable", "模型凭据不可用，请联系管理员")
+		}
+		if engine == "codex" && !codexProvider(p, c) {
+			return RuntimeModel{}, invalid("credential_source_mismatch", "Codex CLI 需使用支持 Responses API 的服务地址和环境变量或受管凭据")
+		}
+		model.Provider, model.ProviderRevision = m.Provider, p.Revision
 	}
 	if err := validateOptions(m.OptionsSchema, b.Options); err != nil {
 		return RuntimeModel{}, err
 	}
 	if engine == "codex" {
-		if !codexProvider(p, c) {
-			return RuntimeModel{}, invalid("credential_source_mismatch", "Codex CLI 需使用支持 Responses API 的服务地址和环境变量或受管凭据")
-		}
 		for k, v := range b.Options {
 			effort, _ := v.(string)
 			if k != "reasoning_effort" || !among(effort, "none", "minimal", "low", "medium", "high", "xhigh") {
@@ -227,7 +248,7 @@ func modelFor(st *State, b ResourceBinding, engine string) (RuntimeModel, error)
 			}
 		}
 	}
-	return RuntimeModel{Ref: m.Ref, Version: strconv.Itoa(m.Revision), Provider: m.Provider, ProviderRevision: p.Revision, ID: m.ModelID, Options: b.Options}, nil
+	return model, nil
 }
 func environmentFor(st *State, w Work, e Execution) (PlanEnvironment, error) {
 	ref, source, dir := e.Target, "agent", e.Directory
@@ -352,8 +373,13 @@ func selectionFor(st *State, w Work, s Spec) (Selection, error) {
 		return sel, err
 	}
 	env := st.Settings.Environments[sel.Environment.Ref]
-	p := st.Settings.Providers[sel.Runtime.Model.Provider]
-	mapping := []string{env.Kind, env.Workspace, env.Root, env.Cwd, p.Endpoint, p.Credential}
+	mapping := []string{env.Kind, env.Workspace, env.Root, env.Cwd}
+	if sel.Runtime.Model.AuthMode == "chatgpt" {
+		mapping = append(mapping, "chatgpt", codexAccountKey(st.Principal.ID, st.Principal.AuthVersion))
+	} else {
+		p := st.Settings.Providers[sel.Runtime.Model.Provider]
+		mapping = append(mapping, p.Endpoint, p.Credential)
+	}
 	if sel.Runtime.Engine == "codex" {
 		mapping = append(mapping, deploymentOf(st).codexFingerprint)
 	}
@@ -363,7 +389,11 @@ func selectionFor(st *State, w Work, s Spec) (Selection, error) {
 func (sel *Selection) materialize(st *State) {
 	env := st.Settings.Environments[sel.Environment.Ref]
 	sel.Environment.Root, sel.Environment.Workspace, sel.Environment.Cwd = env.Root, env.Workspace, env.Cwd
-	sel.Runtime.Model.BaseURL = st.Settings.Providers[sel.Runtime.Model.Provider].Endpoint
+	if sel.Runtime.Model.AuthMode == "chatgpt" {
+		sel.Runtime.Model.BaseURL = ""
+	} else {
+		sel.Runtime.Model.BaseURL = st.Settings.Providers[sel.Runtime.Model.Provider].Endpoint
+	}
 }
 func makeCheckPlan(st *State, kind, ref, engine string) (ExecutionPlan, error) {
 	plan := ExecutionPlan{Schema: 2, Purpose: "check"}
@@ -391,6 +421,9 @@ func makeCheckPlan(st *State, kind, ref, engine string) (ExecutionPlan, error) {
 
 // Re-evaluate authority and physical mappings, but never select a new default.
 func validatePin(st *State, pin Selection, s Spec) error {
+	if pin.Runtime.Model.AuthMode == "chatgpt" && (s.Model.Ref == "" || s.Model.Ref != pin.Runtime.Model.Ref) {
+		return forbidden()
+	}
 	s.Model.Ref, s.Model.Version = pin.Runtime.Model.Ref, pin.Runtime.Model.Version
 	if s.Execution.Engine != "codex" {
 		s.Execution.Profile = pin.Runtime.Profile
@@ -410,7 +443,7 @@ func validatePin(st *State, pin Selection, s Spec) error {
 // v1 resolves resources in the external launcher, but catalog entries that
 // are explicitly administrator-only must not cross that boundary.
 func validateV1Scope(st *State, p Principal, w Work, spec Spec) error {
-	if !among(spec.Execution.Engine, "", "dsh") {
+	if !among(spec.Execution.Engine, "", "dsh") || st.Settings.Models[spec.Model.Ref].AuthMode == "chatgpt" {
 		return invalid("capability_unavailable", "v1 启动器仅支持 DSH")
 	}
 	if st.Access.Mode == "" || p.Scope == "admin" {
@@ -466,6 +499,10 @@ func pinTarget(st *State, w Work, t *Target) {
 	}
 	team := ""
 	b := t.binding
+	if !canUseBinding(st, b) {
+		t.Outcome, t.Reason = "unavailable", "此绑定含个人 ChatGPT 模型，仅限模型所有者执行"
+		return
+	}
 	if b.Team != nil {
 		team = b.Team.ID
 	}

@@ -1,4 +1,4 @@
-import type { Engine, OptionsSchema } from "./data";
+import type { Engine, ModelAuth, OptionsSchema } from "./data";
 
 export type Check = {
   id:string;
@@ -42,7 +42,8 @@ export type Provider = Entry & {
   credential_ref:string;
 };
 export type Model = Entry & {
-  provider_ref:string;
+  provider_ref?:string;
+  auth_mode?:ModelAuth;
   model_id:string;
   options_schema?:OptionsSchema;
 };

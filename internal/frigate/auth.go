@@ -209,15 +209,18 @@ func routeAllowed(p Principal, path []string, method string) bool {
 }
 
 func canSeeInteractions(p Principal, run Run) bool {
+	if run.Plan != nil && run.Plan.Runtime.Model.AuthMode == "chatgpt" {
+		return p.Mode == "managed" && p.Scope == "admin" && p.ID == run.Actor && p.AuthVersion == run.AuthVersion
+	}
 	return p.CanApprove || (run.Actor != "" && run.Actor == p.ID)
 }
 
 func canAccessInteractions(st *State, path []string, read bool) bool {
-	if st.Principal.CanApprove || path[0] != "runs" || pathPart(path, 2) != "interactions" {
+	if path[0] != "runs" || pathPart(path, 2) != "interactions" {
 		return true
 	}
 	run := st.Runs[pathPart(path, 1)]
-	if read {
+	if read || st.Principal.CanApprove || run.Plan != nil && run.Plan.Runtime.Model.AuthMode == "chatgpt" {
 		return canSeeInteractions(st.Principal, run)
 	}
 	for _, x := range run.Interactions {

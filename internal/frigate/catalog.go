@@ -35,6 +35,9 @@ func checkSpec(st *State, s Spec) error {
 	if err := validateEngine(st, s.Execution); err != nil {
 		return err
 	}
+	if err := checkPersonalModel(st, s); err != nil {
+		return err
+	}
 	if norm(s.Identity.Name) == "" || len(s.Identity.Name) > 160 {
 		return invalid("invalid_agent_name", "请填写 Agent 名称，长度不超过 160 字节")
 	}
@@ -187,7 +190,11 @@ func checkTeam(st *State, t *Team) error {
 		if seen[m.AgentID] {
 			return invalid("duplicate_member", "Team 成员不能重复")
 		}
-		if _, err := published(st, m.AgentID); err != nil {
+		version, err := published(st, m.AgentID)
+		if err != nil {
+			return err
+		}
+		if err := checkPersonalModel(st, version.Spec); err != nil {
 			return err
 		}
 		seen[m.AgentID] = true

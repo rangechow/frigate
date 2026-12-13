@@ -10,7 +10,8 @@ import { capabilities, Channel, Fault, type Plan, type RecordValue, requireValue
 
 export function modelRoute(model?: Plan['runtime']['model']) {
   // A local-only route is used for inspecting the host without any prompt.
-  const endpoint = new URL(model ? model.base_url : 'http://127.0.0.1:1/v1')
+  requireValue(!model || model.auth_mode !== 'chatgpt', 'credential_source_mismatch', 'ChatGPT 登录仅限 Codex')
+  const endpoint = new URL(model ? model.base_url ?? '' : 'http://127.0.0.1:1/v1')
   const official = endpoint.hostname === 'api.deepseek.com'
   requireValue(!endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash &&
     (endpoint.protocol === 'https:' || endpoint.protocol === 'http:' && ['127.0.0.1','[::1]'].includes(endpoint.hostname)),

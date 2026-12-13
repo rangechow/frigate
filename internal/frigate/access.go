@@ -248,6 +248,9 @@ func (s *Server) clearSetupCode() {
 func (s *Server) CloseAccess() {
 	s.access.Lock()
 	defer s.access.Unlock()
+	if d := s.Deployment; d != nil && d.codexAccounts != nil {
+		d.codexAccounts.shutdown()
+	}
 	s.clearSetupCode()
 }
 func (s *Server) accessPrincipal(w http.ResponseWriter, r *http.Request) (Principal, error) {

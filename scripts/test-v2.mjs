@@ -13,7 +13,7 @@ const capabilities=["session","resume","approval","question","actions","cancel"]
 if(codex)capabilities.push("codex");
 write({type:"ready",runtime_version:"2.0.0",capabilities});
 const first=await read();
-if((first.plan.runtime.engine==="codex")!==codex||codex&&first.plan.runtime.profile)throw Error("Unexpected engine or profile");
+if(first.kind!=="cleanup"&&((first.plan.runtime.engine==="codex")!==codex||codex&&first.plan.runtime.profile))throw Error("Unexpected engine or profile");
 if(first.type==="check"){
   const versions={runtime:"2.0.0"};
   if(codex)versions.codex="1.0.0";

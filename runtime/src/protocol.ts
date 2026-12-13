@@ -19,7 +19,7 @@ export interface Plan {
   runtime: {
     engine?: 'dsh' | 'codex'
     profile: string
-    model: Resource & { id: string; provider: string; base_url: string }
+    model: Resource & { id: string; provider: string; base_url?: string; auth_mode?: 'api_key' | 'chatgpt' }
     timeout_seconds?: number
   }
   session?: { mode: 'new' | 'resume'; id?: string }
@@ -56,7 +56,7 @@ export function publicError(error: unknown) {
 }
 
 export function sanitize(text: string) {
-  for (const key of [process.env.DEEPSEEK_API_KEY, process.env.FRIGATE_MODEL_API_KEY]) {
+  for (const key of [process.env.DEEPSEEK_API_KEY, process.env.FRIGATE_MODEL_API_KEY, process.env.FRIGATE_CODEX_ACCOUNT]) {
     if (key) text = text.replaceAll(key, '[redacted]')
   }
   return text.replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[^"'\s,]+)/gi, '[redacted]')

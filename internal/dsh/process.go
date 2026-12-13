@@ -184,7 +184,7 @@ func (p Process) Run(ctx context.Context, q Request, receive Receive) error {
 		for scanner.Scan() {
 			b := scanner.Bytes()
 			for key, val := range q.Env {
-				if strings.Contains(key, "KEY") && val != "" {
+				if (strings.Contains(key, "KEY") || key == "FRIGATE_CODEX_ACCOUNT") && val != "" {
 					quoted, _ := json.Marshal(val)
 					b = bytes.ReplaceAll(b, quoted[1:len(quoted)-1], []byte("[redacted]"))
 				}

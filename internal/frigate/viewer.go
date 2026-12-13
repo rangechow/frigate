@@ -25,7 +25,10 @@ func settingsSummary(st *State) any {
 		providers = append(providers, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled})
 	}
 	for _, v := range a.Models {
-		models = append(models, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "model_id": v.ModelID, "provider_ref": v.Provider,
+		if !modelVisible(st, v) {
+			continue
+		}
+		models = append(models, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "auth_mode": v.AuthMode, "model_id": v.ModelID, "provider_ref": v.Provider,
 			"last_check": check("model", v.Ref, "dsh"), "codex_last_check": check("model", v.Ref, "codex")})
 	}
 	for _, v := range a.Environments {

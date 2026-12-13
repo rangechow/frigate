@@ -1,11 +1,11 @@
 import { Channel, capabilities, frameText, frames, publicError, requireValue, versions, type RecordValue, type Plan } from './protocol.js'
 import { checkDetails, run } from './run.js'
-import { runCodex } from './codex.js'
+import { cleanCodexThreads, runCodex } from './codex.js'
 
 const send = (frame: RecordValue) => process.stdout.write(frameText(frame))
 
 async function main() {
-  const available = process.env.FRIGATE_CODEX_BIN ? [...capabilities, 'codex'] : capabilities
+  const available = process.env.FRIGATE_CODEX_BIN ? [...capabilities, 'codex', 'codex_chatgpt'] : capabilities
   send({ v: 2, type: 'ready', ...versions, capabilities: available })
   const input = frames(process.stdin)
   const first = await input.next()
@@ -18,8 +18,14 @@ async function main() {
   const execute = engine === 'codex' ? runCodex : run
   if (message.type === 'check') {
     const kind = String(message.kind)
-    const check = kind === 'cleanup' ? run : execute
-    const result = await check(plan, new Channel('', '', () => {}), kind).catch(e => ({ type: 'failed', ...publicError(e) }))
+    const result = await (async () => {
+      const channel = new Channel('', '', () => {})
+      if (kind === 'cleanup') {
+        await cleanCodexThreads(plan, channel)
+        return run(plan, channel, kind)
+      }
+      return execute(plan, channel, kind)
+    })().catch(e => ({ type: 'failed', ...publicError(e) }))
     const ok = result.type === 'completed'
     const details = ok ? { ...checkDetails(plan, kind), ...(engine === 'codex' &&
       { engine, capabilities: available, codex_version: (result as RecordValue).codex_version }) } : undefined

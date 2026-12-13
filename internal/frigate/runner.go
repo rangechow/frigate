@@ -753,6 +753,9 @@ func retryRun(st *State, old Run) (Run, error) {
 	}
 	r := old
 	if old.Protocol == 2 {
+		if !canUseBinding(st, st.Bindings[old.Binding]) {
+			return Run{}, forbidden()
+		}
 		if reason := v2Waiting(st, old); reason != "" {
 			return Run{}, conflict("runtime_changed", reason)
 		}

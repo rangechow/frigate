@@ -441,7 +441,10 @@ func debugAPI(st *State, method string, p []string, q url.Values, raw json.RawMe
 			for key, r := range st.Runs {
 				if r.DebugID == d.ID {
 					if r.Protocol == 2 && r.Dispatched != nil {
-						st.Cleanup[digest([]string{d.ID, r.Launcher})] = CleanupJob{DebugID: d.ID, SessionID: r.Session, Launcher: r.Launcher, Status: "pending"}
+						key := digest([]string{d.ID, r.Launcher})
+						chatgpt := st.Cleanup[key].ChatGPT || d.Plan != nil && d.Plan.Runtime.Model.AuthMode == "chatgpt" ||
+							r.Plan != nil && r.Plan.Runtime.Model.AuthMode == "chatgpt"
+						st.Cleanup[key] = CleanupJob{DebugID: d.ID, SessionID: r.Session, Launcher: r.Launcher, Status: "pending", ChatGPT: chatgpt}
 					}
 					delete(st.Sessions, sessionKey(r))
 					delete(st.Runs, key)

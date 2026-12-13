@@ -36,6 +36,7 @@ type Deployment struct {
 	Roots, Profiles, Endpoints, CredentialEnvs, DSHCredentials []string
 	MaxConcurrency, MaxTimeout, Protocol                       int
 	codexBin, codexFingerprint                                 string
+	codexAccounts                                              *codexAccounts
 	adminPassword, gatewayToken                                string
 	gatewayUsers                                               map[string]string
 	tlsProxy                                                   bool
@@ -78,6 +79,8 @@ type OptionSchema struct {
 }
 type ModelSetting struct {
 	Ref            string                  `json:"ref"`
+	AuthMode       string                  `json:"auth_mode,omitempty"`
+	OwnerID        string                  `json:"owner_id,omitempty"`
 	Name           string                  `json:"name"`
 	Revision       int                     `json:"revision"`
 	Enabled        bool                    `json:"enabled"`

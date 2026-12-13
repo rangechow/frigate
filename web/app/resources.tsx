@@ -4,10 +4,10 @@ import { useOperator, type Engine, type Resource, type ResourceBinding } from ".
 import { Field } from "./components";
 
 export const available=(resource:Resource)=>!resource.status||resource.status==="available";
-const statusNames:Record<string,string>={disabled:"已停用",unconfigured:"未配置",unavailable:"不可用",unresolved:"待映射",incompatible:"不支持 Codex"};
+const statusNames:Record<string,string>={disabled:"已停用",unconfigured:"未配置",unavailable:"不可用",unresolved:"待映射",incompatible:"不支持 Codex",codex_only:"仅支持 Codex"};
 function optionName(r:Resource){
   const info=available(r)?"":statusNames[r.status!]||"不可用";
-  return [r.name,r.version?"v"+r.version:"",info].filter(Boolean).join(" · ");
+  return [r.name,r.version?"v"+r.version:"",r.auth_mode==="chatgpt"?"ChatGPT Login":"",info].filter(Boolean).join(" · ");
 }
 export function EngineSelect({label,value,change,enabled}:{label:string;value?:Engine;change:(engine:Engine)=>void;enabled:boolean}){
   return <select aria-label={label} value={value||"dsh"} onChange={e=>change(e.target.value as Engine)}>
@@ -90,7 +90,8 @@ export function BindingSelect({label,empty,resources,binding,change,legacy=false
         {missing&&<option disabled value={key(binding)}>{binding.ref} · 待映射</option>}
         {resources.map(r=><option key={key(r)} value={key(r)} disabled={!available(r)}>{optionName(r)}</option>)}
       </select>
-      {selected?.status==="incompatible"?<small className="danger">{fallback?"系统默认模型":"当前模型"}不支持 Codex，请更换模型。</small>:
+      {selected?.status==="codex_only"?<small className="danger">ChatGPT 订阅仅支持 Codex，请切换引擎或更换模型。</small>:
+        selected?.status==="incompatible"?<small className="danger">{fallback?"系统默认模型":"当前模型"}不支持 Codex，请更换模型。</small>:
         (missing||selected&&!available(selected))&&<small className="danger">请核对资源及版本，或选择可用项。</small>}
     </Field>}
     {entries.map(([name,schema])=><Field key={name} label={name==="reasoning_effort"?"推理强度":name}>

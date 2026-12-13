@@ -389,6 +389,12 @@ func wakeParent(st *State, child Work) {
 		}
 	}
 	b := st.Bindings[p.Binding]
+	// Closing a child runs under the closer's grant. Check it before
+	// switching to the parent's historical execution identity.
+	if !canUseBinding(st, b) {
+		activity(st, p.ID, "", "", "wake_skipped", "个人模型仅允许所有者唤醒，请由本人重新派发")
+		return
+	}
 	saved := st.Principal
 	defer func() { st.Principal = saved }()
 	if b.Actor != "" || st.Access.Mode != "" {

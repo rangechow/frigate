@@ -20,8 +20,10 @@ export class CodexClient {
   private early: RecordValue[] = []
   submitted = false
 
-  constructor(bin: string, cwd: string, env: NodeJS.ProcessEnv, private channel: Channel) {
-    this.child = spawn(bin, ['app-server', '--stdio'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
+  constructor(bin: string, cwd: string, env: NodeJS.ProcessEnv, private channel: Channel, settings: string[] = []) {
+    // Only non-secret configuration may appear in the process arguments.
+    this.child = spawn(bin, ['app-server', '--stdio', ...settings.flatMap(kv => ['-c', kv])],
+      { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
     this.exit = once(this.child, 'exit').catch(() => [-1])
     this.child.stdin.on('error', () => this.child.kill())
     // A resumed thread or a completed turn may include a transcript.

@@ -110,6 +110,7 @@ func (s *Server) resourcePage(st *State, q url.Values) any {
 			r.Kind = "skill"
 		}
 		r.Scope = ""
+		r.AuthMode = ""
 		r.CodexSupported = nil
 		if r.Status == "" {
 			r.Status = "available"
@@ -126,16 +127,23 @@ func (s *Server) resourcePage(st *State, q url.Values) any {
 		}
 	}
 	for ref, m := range a.Models {
+		if !modelVisible(st, m) {
+			continue
+		}
 		state := "available"
 		p := a.Providers[m.Provider]
-		if !m.Enabled || !p.Enabled {
+		if !m.Enabled || m.AuthMode != "chatgpt" && !p.Enabled {
 			state = "disabled"
+		} else if m.AuthMode == "chatgpt" {
+			if !v2(st) || s.Deployment == nil || s.Deployment.codexBin == "" {
+				state = "unconfigured"
+			}
 		} else if !s.Deployment.usableCredential(a.Credentials[p.Credential], p.Endpoint) {
 			state = "unconfigured"
 		}
-		row := Resource{Kind: "model", Ref: ref, Name: m.Name, Default: a.Runtime.DefaultModel == ref, Version: strconv.Itoa(m.Revision), OptionsSchema: m.OptionsSchema, Status: state}
+		row := Resource{Kind: "model", Ref: ref, AuthMode: m.AuthMode, Name: m.Name, Default: a.Runtime.DefaultModel == ref, Version: strconv.Itoa(m.Revision), OptionsSchema: m.OptionsSchema, Status: state}
 		if s.Deployment != nil && s.Deployment.codexBin != "" {
-			supported := codexProvider(p, a.Credentials[p.Credential])
+			supported := m.AuthMode == "chatgpt" || codexProvider(p, a.Credentials[p.Credential])
 			row.CodexSupported = &supported
 		}
 		rows = append(rows, row)
@@ -211,6 +219,9 @@ func (d *Deployment) updateRuntime(st *State, raw json.RawMessage) error {
 		return invalid("invalid_runtime", "Profile、并发或超时超出部署允许范围")
 	}
 	if req.Model != "" {
+		if a.Models[req.Model].AuthMode == "chatgpt" {
+			return invalid("invalid_model", "个人 ChatGPT 模型不能设为系统默认模型")
+		}
 		if _, err := modelFor(st, ResourceBinding{Ref: req.Model}, ""); err != nil {
 			return err
 		}
@@ -265,7 +276,7 @@ func (s *Server) settingsAPI(st *State, method string, path []string, q url.Valu
 		switch {
 		case kind == "checks" && len(path) == 3:
 			c, ok := a.Checks[ref]
-			if !ok {
+			if !ok || c.Kind == "model" && !modelVisible(st, a.Models[c.Ref]) {
 				return nil, missing()
 			}
 			return projectCheck(st, c), nil
@@ -276,7 +287,14 @@ func (s *Server) settingsAPI(st *State, method string, path []string, q url.Valu
 		case kind == "providers":
 			return settingPage(a.Providers, q, nil, func(v ProviderSetting) string { return v.Ref }), nil
 		case kind == "models":
-			return settingPage(a.Models, q, func(v ModelSetting) ModelSetting {
+			visible := make(map[string]ModelSetting, len(a.Models))
+			for ref, m := range a.Models {
+				if modelVisible(st, m) {
+					m.OwnerID = ""
+					visible[ref] = m
+				}
+			}
+			return settingPage(visible, q, func(v ModelSetting) ModelSetting {
 				v.LastCheck = latestCheck(st, "model", v.Ref, "dsh")
 				v.CodexLastCheck = latestCheck(st, "model", v.Ref, "codex")
 				return v
@@ -291,6 +309,9 @@ func (s *Server) settingsAPI(st *State, method string, path []string, q url.Valu
 			return settingPage(a.Credentials, q, func(v CredentialSetting) CredentialSetting { return d.credentialView(st, v) }, func(v CredentialSetting) string { return v.Ref }), nil
 		case kind == "audit":
 			result := slices.Clone(a.Audit)
+			result = slices.DeleteFunc(result, func(entry SettingAudit) bool {
+				return among(entry.Action, "model.save", "check.model") && !modelVisible(st, a.Models[entry.Ref])
+			})
 			slices.Reverse(result)
 			return map[string]any{"items": result[:min(len(result), queryLimit(q))]}, nil
 		}
@@ -373,6 +394,7 @@ func (d *Deployment) writeSetting(st *State, kind, method, ref string, raw json.
 	case "models":
 		var req struct {
 			settingHeader
+			AuthMode      string                  `json:"auth_mode"`
 			Provider      string                  `json:"provider_ref"`
 			ModelID       string                  `json:"model_id"`
 			OptionsSchema map[string]OptionSchema `json:"options_schema"`
@@ -381,11 +403,32 @@ func (d *Deployment) writeSetting(st *State, kind, method, ref string, raw json.
 			return nil, err
 		}
 		old := a.Models[req.Ref]
+		if !modelVisible(st, old) {
+			return nil, forbidden()
+		}
 		if err := req.check(st, kind, method, ref, old.Revision); err != nil {
 			return nil, err
 		}
-		m := ModelSetting{Ref: req.Ref, Name: norm(req.Name), Provider: req.Provider, ModelID: req.ModelID, Revision: old.Revision + 1, Enabled: req.Enabled == nil || *req.Enabled, OptionsSchema: req.OptionsSchema}
-		if !modelIDPattern.MatchString(m.ModelID) || !a.Providers[m.Provider].Enabled && (m.Enabled || old.Provider != m.Provider) {
+		if req.AuthMode == "" {
+			req.AuthMode = "api_key"
+		}
+		if !among(req.AuthMode, "api_key", "chatgpt") || old.Revision != 0 && (old.AuthMode == "chatgpt") != (req.AuthMode == "chatgpt") {
+			return nil, invalid("invalid_auth_mode", "请选择有效的模型鉴权方式，已有模型不能更改鉴权方式")
+		}
+		m := ModelSetting{Ref: req.Ref, Name: norm(req.Name), AuthMode: req.AuthMode, Provider: req.Provider, ModelID: req.ModelID, Revision: old.Revision + 1, Enabled: req.Enabled == nil || *req.Enabled, OptionsSchema: req.OptionsSchema}
+		if m.AuthMode == "chatgpt" {
+			if !personalCodexAdmin(st) {
+				return nil, forbidden()
+			}
+			if err := validateEngine(st, Execution{Engine: "codex"}); err != nil {
+				return nil, err
+			}
+			if m.Provider != "" {
+				return nil, invalid("invalid_model", "ChatGPT 登录模型无需指定提供方")
+			}
+			m.OwnerID = st.Principal.ID
+		}
+		if !modelIDPattern.MatchString(m.ModelID) || m.AuthMode != "chatgpt" && !a.Providers[m.Provider].Enabled && (m.Enabled || old.Provider != m.Provider) {
 			return nil, invalid("invalid_model", "模型 ID 或提供方无效")
 		}
 		for key, rule := range m.OptionsSchema {
@@ -395,6 +438,7 @@ func (d *Deployment) writeSetting(st *State, kind, method, ref string, raw json.
 		}
 		a.Models[m.Ref] = m
 		st.auditSetting("model.save", m.Ref, m.Revision)
+		m.OwnerID = ""
 		return m, nil
 	case "environments":
 		var req struct {

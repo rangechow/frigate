@@ -13,6 +13,30 @@ type checkReceipt struct {
 	ID string `json:"check_id"`
 }
 
+// Invalidate queued and running checks as well as completed ones. A late
+// result can only commit over "running", so it cannot revive an old login.
+func (s *Server) invalidateChatGPTChecks(ctx context.Context, owner string) error {
+	err := s.Store.Update(ctx, func(st *State) error {
+		for _, r := range st.Runs {
+			if r.Actor == owner && active(r) && runUsesChatGPT(st, r) {
+				return conflict("account_busy", "个人订阅有待执行或运行中的任务，请结束后再切换账号")
+			}
+		}
+		for key, c := range st.Settings.Checks {
+			m := st.Settings.Models[c.Ref]
+			if c.Kind == "model" && m.AuthMode == "chatgpt" && m.OwnerID == owner && c.Status != "stale" {
+				c.Status, c.Code, c.Message = "stale", "", "登录状态已变化，请重新检查"
+				st.Settings.Checks[key] = c
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		s.Notify()
+	}
+	return err
+}
+
 func checkVersion(st *State, kind, ref, engine string) string {
 	a := st.Settings
 	version := []any{kind, ref, a.Runtime}
@@ -25,6 +49,10 @@ func checkVersion(st *State, kind, ref, engine string) string {
 	switch kind {
 	case "model":
 		m := a.Models[ref]
+		if m.AuthMode == "chatgpt" {
+			version = append(version, m.Revision, m.AuthMode, st.Access.version(st.Access.Accounts[m.OwnerID]))
+			break
+		}
 		p := a.Providers[m.Provider]
 		c := a.Credentials[p.Credential]
 		version = append(version, m.Revision, p.Revision, c.Revision, c.PendingOperation, c.Enabled)
@@ -106,6 +134,9 @@ var checkErrors = map[string]string{
 	"credential_unavailable":     "凭据不可用",
 	"credential_source_mismatch": "实际凭据来源与授权配置不一致",
 	"provider_auth_failed":       "模型服务拒绝鉴权，请核对授权",
+	"chatgpt_login_required":     "请先登录 ChatGPT，已有授权可能已过期",
+	"chatgpt_account_changed":    "ChatGPT 账号已变更，请登录原账号或新建会话",
+	"chatgpt_turn_failed":        "请核对个人订阅的可用模型、剩余额度和网络连接",
 	"codex_turn_failed":          "Codex 模型请求失败，请核对服务是否支持 Responses API、模型 ID 和网络连接",
 	"execution_state_unknown":    "未收到模型检查的最终结果，重试可能重复计费",
 	"workspace_mismatch":         "工作区或目录与配置不符",
@@ -176,7 +207,7 @@ func projectCheckResult(c *SettingCheck, result map[string]any, err error) {
 		}
 	}
 	for _, name := range capabilities {
-		if among(name, "session", "resume", "session_resume", "cancel", "approval", "approvals", "question", "questions", "user_questions", "interaction", "interactions", "action", "actions", "tool", "tools", "platform_tools", "mcp", "skills", "memory", "knowledge", "workspace", "local", "remote", "dsh-remote", "remote_workspace", "usage", "cleanup", "runtime", "model", "environment", "check", "codex") {
+		if among(name, "session", "resume", "session_resume", "cancel", "approval", "approvals", "question", "questions", "user_questions", "interaction", "interactions", "action", "actions", "tool", "tools", "platform_tools", "mcp", "skills", "memory", "knowledge", "workspace", "local", "remote", "dsh-remote", "remote_workspace", "usage", "cleanup", "runtime", "model", "environment", "check", "codex", "codex_chatgpt") {
 			c.Capabilities = append(c.Capabilities, name)
 		}
 	}
@@ -195,12 +226,13 @@ func (s *Server) runCheck(id string, p Principal) {
 		st.Principal = p
 		d.Prepare(st)
 		current, ok := st.Settings.Checks[id]
-		if !ok || current.Status != "pending" {
+		if !ok || current.Status != "pending" || current.PrincipalID != p.ID {
 			return nil
 		}
 		c = projectCheck(st, current)
 		if c.Status != "stale" {
 			plan, preparation = makeCheckPlan(st, c.Kind, c.Ref, c.Engine)
+			plan.Runtime.checkID = c.ID
 			snapshot = st.Settings
 			c.Status = "running"
 		}
@@ -218,10 +250,23 @@ func (s *Server) runCheck(id string, p Principal) {
 	if preparation == nil {
 		switch c.Kind {
 		case "model":
-			env, preparation = d.CredentialEnv(&State{Settings: snapshot}, snapshot.Providers[plan.Runtime.Model.Provider])
+			env, preparation = d.modelEnv(snapshot, plan.Runtime.Model, p)
 		case "environment":
 			preparation = d.ValidateEnvironment(snapshot.Environments[c.Ref], plan.Environment.Directory)
 		}
+	}
+	if preparation == nil && plan.Runtime.Model.AuthMode == "chatgpt" {
+		// A check is asynchronous. Reconfirm the owner and the same account
+		// generation immediately before launching the billable model probe.
+		preparation = s.Store.View(ctx, func(st *State) error {
+			st.Principal = p
+			d.Prepare(st)
+			if !ownsChatGPTModel(st, st.Settings.Models[c.Ref]) || st.Settings.Checks[id].Status != "running" ||
+				c.ConfigRevision != checkVersion(st, c.Kind, c.Ref, c.Engine) {
+				return forbidden()
+			}
+			return nil
+		})
 	}
 	var result map[string]any
 	switch {

@@ -141,6 +141,9 @@ func closeInteractions(st *State, r *Run) {
 	}
 }
 func interactionAPI(st *State, r Run, method string, path []string, raw json.RawMessage) (any, error) {
+	if !canUseBinding(st, st.Bindings[r.Binding]) || !modelVisible(st, st.Settings.Models[r.Config.Model.Ref]) {
+		return nil, forbidden()
+	}
 	if len(path) == 3 && method == "GET" {
 		return map[string]any{"items": append([]Interaction{}, r.Interactions...)}, nil
 	}

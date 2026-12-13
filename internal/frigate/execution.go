@@ -33,10 +33,24 @@ func (s *Scheduler) ConfigureRuntime(server *Server) error {
 
 // Older v2 launchers ignore new plan fields. Require the selected backend
 // before sending a Codex plan, including for checks that make model requests.
-func (s *Scheduler) runRuntime(ctx context.Context, engine string, req dsh.Request, receive dsh.Receive) error {
-	switch engine {
-	case "", "dsh":
-	case "codex":
+func (s *Scheduler) runRuntime(ctx context.Context, rt PlanRuntime, req dsh.Request, receive dsh.Receive) error {
+	if !among(rt.Engine, "", "dsh", "codex") {
+		return dsh.ErrCapability
+	}
+	if req.Check == "cleanup" {
+		if rt.cleanupChatGPT {
+			req.RequiredCapability = "codex_chatgpt"
+		}
+	} else if rt.Model.AuthMode == "chatgpt" {
+		if rt.Engine != "codex" || req.Env["FRIGATE_EXPECT_CREDENTIAL_SOURCE"] != "chatgpt" || req.Env["FRIGATE_CODEX_ACCOUNT"] == "" ||
+			rt.Model.Provider != "openai" || rt.Model.BaseURL != "" || req.Env["FRIGATE_MODEL_API_KEY"] != "" || req.Env["DEEPSEEK_API_KEY"] != "" {
+			return dsh.ErrCapability
+		}
+		req.RequiredCapability = "codex_chatgpt"
+	} else if rt.Engine == "codex" {
+		req.RequiredCapability = "codex"
+	}
+	if req.RequiredCapability != "" {
 		if s.Deployment == nil || s.Deployment.codexBin == "" {
 			return dsh.ErrCapability
 		}
@@ -44,22 +58,45 @@ func (s *Scheduler) runRuntime(ctx context.Context, engine string, req dsh.Reque
 		if err != nil || bin != s.Deployment.codexBin {
 			return dsh.ErrCapability
 		}
-		req.RequiredCapability = engine
 		if req.Env == nil {
 			req.Env = map[string]string{}
 		} else {
 			req.Env = maps.Clone(req.Env)
 		}
 		req.Env["FRIGATE_CODEX_BIN"] = bin
-	default:
-		return dsh.ErrCapability
+	}
+	if req.Check != "cleanup" && rt.Model.AuthMode == "chatgpt" {
+		key := req.Env["FRIGATE_CODEX_ACCOUNT"]
+		release, err := s.Deployment.claimCodexAccount(key)
+		if err != nil {
+			return fmt.Errorf("%w: %w", dsh.ErrBeforeSubmit, err)
+		}
+		defer release()
+		// A login may have invalidated the check between preparation and
+		// acquiring the account. Do not submit a probe for the new account.
+		if rt.checkID != "" {
+			err = s.Store.View(ctx, func(st *State) error {
+				s.Deployment.Prepare(st)
+				c := st.Settings.Checks[rt.checkID]
+				version := st.Access.version(st.Access.Accounts[c.PrincipalID])
+				st.Principal = Principal{ID: c.PrincipalID, Scope: "admin", AuthVersion: version}
+				if c.Ref != rt.Model.Ref || !ownsChatGPTModel(st, st.Settings.Models[c.Ref]) ||
+					codexAccountKey(c.PrincipalID, version) != key || projectCheck(st, c).Status != "running" {
+					return forbidden()
+				}
+				return nil
+			})
+			if err != nil {
+				return dsh.ErrBeforeSubmit
+			}
+		}
 	}
 	return s.V2.Run(ctx, req, receive)
 }
 
 func (s *Scheduler) check(ctx context.Context, kind string, plan ExecutionPlan, env map[string]string) (map[string]any, error) {
 	var result map[string]any
-	err := s.runRuntime(ctx, plan.Runtime.Engine, dsh.Request{Instance: id(), Plan: plan, Check: kind, Env: env}, func(f dsh.Frame, _ dsh.Send) error {
+	err := s.runRuntime(ctx, plan.Runtime, dsh.Request{Instance: id(), Plan: plan, Check: kind, Env: env}, func(f dsh.Frame, _ dsh.Send) error {
 		if !f.OK || f.Result == nil {
 			if f.Code != "" {
 				return errors.New(f.Code)
@@ -80,7 +117,10 @@ func (s *Scheduler) check(ctx context.Context, kind string, plan ExecutionPlan, 
 		result = f.Result
 		return nil
 	})
-	if errors.Is(err, dsh.ErrCapability) {
+	var failure *problem
+	if errors.As(err, &failure) {
+		return nil, failure
+	} else if errors.Is(err, dsh.ErrCapability) {
 		err = errors.New("capability_unavailable")
 	} else if errors.Is(err, dsh.ErrBeforeSubmit) {
 		err = errors.New("protocol_mismatch")
@@ -95,7 +135,9 @@ func (s *Scheduler) cleanSession(parent context.Context, key string, job Cleanup
 	st := newState()
 	s.Deployment.Prepare(st)
 	if st.Routing != nil && st.Routing.Ref[2] == job.Launcher {
-		_, err := s.check(ctx, "cleanup", ExecutionPlan{Purpose: "debug", DebugID: job.DebugID, Session: PlanSession{ID: job.SessionID}}, nil)
+		plan := ExecutionPlan{Purpose: "debug", DebugID: job.DebugID, Session: PlanSession{ID: job.SessionID}}
+		plan.Runtime.cleanupChatGPT = job.ChatGPT
+		_, err := s.check(ctx, "cleanup", plan, nil)
 		ok = err == nil
 	}
 	finish, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -150,6 +192,9 @@ func (s *Scheduler) authorize(st *State, r Run) error {
 	if !canExecute(st, s.Deployment, st.Principal) {
 		return forbidden()
 	}
+	if !canUseBinding(st, st.Bindings[r.Binding]) {
+		return forbidden()
+	}
 	if reason := v2Waiting(st, r); reason != "" {
 		return invalid("runtime_changed", reason)
 	}
@@ -179,7 +224,7 @@ func (s *Scheduler) executeV2(ctx context.Context, r Run) {
 		err = s.Deployment.ValidateEnvironment(snapshot.Environments[plan.Environment.Ref], plan.Environment.Directory)
 	}
 	if err == nil {
-		env, err = s.Deployment.CredentialEnv(&State{Settings: snapshot}, snapshot.Providers[plan.Runtime.Model.Provider])
+		env, err = s.Deployment.modelEnv(snapshot, plan.Runtime.Model, runPrincipal(r))
 	}
 	if err == nil {
 		// Credential resolution may block. A pending revocation must take
@@ -240,7 +285,7 @@ func (s *Scheduler) executeV2(ctx context.Context, r Run) {
 	answers, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started, accepted, session := false, false, ""
-	err = s.runRuntime(ctx, plan.Runtime.Engine, dsh.Request{RunID: r.ID, Instance: r.Instance, Plan: payload, Env: env}, func(f dsh.Frame, send dsh.Send) error {
+	err = s.runRuntime(ctx, plan.Runtime, dsh.Request{RunID: r.ID, Instance: r.Instance, Plan: payload, Env: env}, func(f dsh.Frame, send dsh.Send) error {
 		op, end := context.WithTimeout(context.Background(), 10*time.Second)
 		defer end()
 		switch f.Type {
@@ -368,8 +413,11 @@ func (s *Scheduler) executeV2(ctx context.Context, r Run) {
 	}
 	if errors.Is(err, dsh.ErrBeforeSubmit) {
 		terminal = Frame{Type: "failed", Code: "launcher_start_failed", Error: "启动器或版本握手失败，未提交执行"}
+		var failure *problem
 		if ctx.Err() != nil {
 			terminal = Frame{Type: "cancelled"}
+		} else if errors.As(err, &failure) {
+			terminal.Code, terminal.Error = failure.Code, failure.Message
 		} else if errors.Is(err, dsh.ErrCapability) {
 			terminal = Frame{Type: "failed", Code: "capability_unavailable", Error: "启动器不支持所选执行引擎，未提交执行"}
 		}
