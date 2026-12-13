@@ -54,9 +54,10 @@ async function smoke(page) {
   await page.goto(base.origin+"/#/settings");
   const me=await (await page.request.get(base.origin+"/api/me")).json();
   const runtimeTab=me.codex_enabled?"运行时":"DSH Runtime";
+  const harness=page.getByLabel("LLM Harness",{exact:true});
   const checkCodex=async (label,root)=>{
     if(!me.codex_enabled)return;
-    const engine=page.getByLabel("检查引擎",{exact:true});
+    const engine=harness;
     assert.equal(await engine.inputValue(),"dsh");
     await engine.selectOption("codex");
     await button(label,root).click();
@@ -109,6 +110,8 @@ async function smoke(page) {
     await field("模型凭据",modal).selectOption(ref("credential"));
     await finish("保存提供方");
     await start("添加模型","model");
+    assert.equal(await field("适用 Harness",modal).inputValue(),"dsh");
+    assert.equal(await field("认证方式",modal).count(),0);
     await field("提供方",modal).selectOption(ref("provider"));
     await fill("模型 ID",TEST_MODEL_ID);
     await finish("保存模型");
@@ -122,6 +125,36 @@ async function smoke(page) {
     await field("默认环境").selectOption(ref("environment"));
     await button("保存默认值").click();
     await page.getByText("已保存",{exact:true}).waitFor();
+    if(me.codex_enabled){
+      await harness.selectOption("codex");
+      if(me.mode==="setup"||me.mode==="managed"){
+        await field("认证方式").selectOption("chatgpt");
+        await button("保存 Codex 认证").click();
+        await page.getByText(/订阅所属管理员 ·/).waitFor();
+        await button("登录 ChatGPT").waitFor();
+      }
+      await field("认证方式").selectOption("api_key");
+      await field("Codex 提供方").selectOption(ref("provider"));
+      await button("保存 Codex 认证").click();
+      await page.getByText("已保存 Codex 认证",{exact:true}).waitFor();
+      assert.equal(await page.locator(".codex-account").count(),0);
+      await tab("模型");
+      await start("添加模型","codex");
+      assert.equal(await field("适用 Harness",modal).inputValue(),"codex");
+      assert.equal(await field("提供方",modal).count(),0);
+      assert.equal(await field("认证方式",modal).count(),0);
+      await fill("模型 ID","codex-test");
+      const posting=page.waitForRequest(r=>r.method()==="POST"&&r.url().endsWith("/api/settings/models"));
+      await finish("保存模型");
+      const body=(await posting).postDataJSON();
+      assert(body.engine==="codex"&&!("auth_mode" in body)&&!("provider_ref" in body));
+      await row("codex").waitFor();
+      await tab(runtimeTab);
+      assert.equal(await field("Codex 提供方").inputValue(),ref("provider"));
+      await harness.selectOption("dsh");
+      assert.equal(await field("默认模型").locator('option[value="'+ref("codex")+'"]').count(),0);
+      console.log("Passed centralized Codex subscription and team key settings, separate harness models");
+    }
   }
   await button("检查运行环境").click();
   await page.locator(".runtime-check").getByText("验证通过",{exact:true}).waitFor();
@@ -143,18 +176,20 @@ async function smoke(page) {
   if(CHECK_MODEL==="1"&&SKIP_SETUP!=="1"){
     await button("测试连接",row("model")).click();
     await row("model").getByText("验证通过",{exact:true}).waitFor();
-    await checkCodex("测试连接",row("model"));
     if(me.codex_enabled){
+      await harness.selectOption("codex");
+      await button("测试连接",row("codex")).click();
+      await row("codex").getByText("codex 1.0.0",{exact:true}).waitFor();
+      assert.equal(await row("model").count(),0);
       await start("添加模型","failure");
-      await field("提供方",modal).selectOption(ref("provider"));
       await fill("模型 ID","codex-failure");
       await finish("保存模型");
-      await page.getByLabel("检查引擎",{exact:true}).selectOption("codex");
       await button("测试连接",row("failure")).click();
       await row("failure").getByText("codex_turn_failed",{exact:true}).waitFor();
       assert.match(await row("failure").innerText(),/Responses API/);
       assert.doesNotMatch(await row("failure").innerText(),/private-fixture-error/);
-      await page.getByLabel("检查引擎",{exact:true}).selectOption("dsh");
+      await harness.selectOption("dsh");
+      await row("model").getByText("验证通过",{exact:true}).waitFor();
     }
   }
   await checkWidth();
@@ -166,7 +201,7 @@ async function smoke(page) {
       await button("新建 Agent").click();
       await field("名称").fill(name(kind));
       await field("Prompt · Markdown").fill("Frigate test fixture.");
-      const engine=field("执行引擎");
+      const engine=field("LLM Harness");
       const codex=me.codex_enabled&&debug;
       assert.equal(await engine.inputValue(),"dsh");
       if(codex){
@@ -178,10 +213,15 @@ async function smoke(page) {
         await engine.selectOption("codex");
       }
       if(model){
+        const target=codex&&SKIP_SETUP!=="1"?ref("codex"):model;
         const options=field("模型").locator("option:not([value=''])");
         await options.first().waitFor({state:"attached"});
+        if(me.codex_enabled&&SKIP_SETUP!=="1"){
+          const other=codex?model:ref("codex");
+          assert(!(await options.evaluateAll((items,ref)=>items.some(item=>JSON.parse(item.value)[0]===ref),other)));
+        }
         const value=await options.evaluateAll((items,ref)=>items.find(item=>
-          item.value===ref||item.value.startsWith("[")&&JSON.parse(item.value)[0]===ref)?.value,model);
+          item.value===ref||item.value.startsWith("[")&&JSON.parse(item.value)[0]===ref)?.value,target);
         assert(value,"Configured model missing");
         await field("模型").selectOption(value);
       }

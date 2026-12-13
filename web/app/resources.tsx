@@ -4,10 +4,10 @@ import { useOperator, type Engine, type Resource, type ResourceBinding } from ".
 import { Field } from "./components";
 
 export const available=(resource:Resource)=>!resource.status||resource.status==="available";
-const statusNames:Record<string,string>={disabled:"已停用",unconfigured:"未配置",unavailable:"不可用",unresolved:"待映射",incompatible:"不支持 Codex",codex_only:"仅支持 Codex"};
+const statusNames:Record<string,string>={disabled:"已停用",unconfigured:"未配置",unavailable:"不可用",unresolved:"待映射"};
 function optionName(r:Resource){
   const info=available(r)?"":statusNames[r.status!]||"不可用";
-  return [r.name,r.version?"v"+r.version:"",r.auth_mode==="chatgpt"?"ChatGPT Login":"",info].filter(Boolean).join(" · ");
+  return [r.name,r.version?"v"+r.version:"",info].filter(Boolean).join(" · ");
 }
 export function EngineSelect({label,value,change,enabled}:{label:string;value?:Engine;change:(engine:Engine)=>void;enabled:boolean}){
   return <select aria-label={label} value={value||"dsh"} onChange={e=>change(e.target.value as Engine)}>
@@ -16,11 +16,17 @@ export function EngineSelect({label,value,change,enabled}:{label:string;value?:E
   </select>;
 }
 
-export function codexModel(model:Resource):Resource{
-  if(model.codex_supported===false)return {...model,status:"incompatible"};
-  const effort=model.options_schema?.reasoning_effort;
-  const levels=effort?.enum?.filter(level=>["none","minimal","low","medium","high","xhigh"].includes(level));
-  return {...model,options_schema:effort&&levels?.length?{reasoning_effort:{...effort,enum:levels}}:{}};
+export function harnessModels(resources:Resource[],engine:Engine):Resource[]{
+  return resources.filter(m=>m.kind==="model"&&(!m.engine||m.engine===engine)&&
+    (engine==="codex"?m.codex_supported!==false:m.auth_mode!=="chatgpt")).map(model=>{
+    if(engine==="dsh")return model;
+    const effort=model.options_schema?.reasoning_effort;
+    const levels=effort?.enum?.filter(level=>["none","minimal","low","medium","high","xhigh"].includes(level));
+    // A legacy model's status may describe its DSH provider. The server
+    // evaluates the effective Codex provider separately.
+    return {...model,status:model.codex_supported?"available":model.status,
+      options_schema:effort&&levels?.length?{reasoning_effort:{...effort,enum:levels}}:{}};
+  });
 }
 
 export function ResourceSelect({label,empty,resources,value,change,legacy=false}:{
@@ -90,9 +96,7 @@ export function BindingSelect({label,empty,resources,binding,change,legacy=false
         {missing&&<option disabled value={key(binding)}>{binding.ref} · 待映射</option>}
         {resources.map(r=><option key={key(r)} value={key(r)} disabled={!available(r)}>{optionName(r)}</option>)}
       </select>
-      {selected?.status==="codex_only"?<small className="danger">ChatGPT 订阅仅支持 Codex，请切换引擎或更换模型。</small>:
-        selected?.status==="incompatible"?<small className="danger">{fallback?"系统默认模型":"当前模型"}不支持 Codex，请更换模型。</small>:
-        (missing||selected&&!available(selected))&&<small className="danger">请核对资源及版本，或选择可用项。</small>}
+      {(missing||selected&&!available(selected))&&<small className="danger">请核对资源及版本，或选择可用项。</small>}
     </Field>}
     {entries.map(([name,schema])=><Field key={name} label={name==="reasoning_effort"?"推理强度":name}>
       <select value={String(binding.options?.[name]??"")} onChange={e=>option(name,e.target.value)}>

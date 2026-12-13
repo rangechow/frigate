@@ -73,8 +73,14 @@ func agentAPI(st *State, method string, p []string, q url.Values, raw json.RawMe
 	if a.Archived && part != "restore" {
 		return nil, conflict("agent_archived", "Agent 已归档")
 	}
-	if err := checkPersonalModel(st, st.Drafts[a.ID].Spec); err != nil {
-		return nil, err
+	// A team draft can still be moved off Codex after the workspace
+	// selects a personal subscription. The replacement spec is checked
+	// below. Preserve the original ownership of legacy private drafts.
+	current := st.Drafts[a.ID].Spec
+	if method != "PUT" || part != "draft" || st.Settings.Models[current.Model.Ref].AuthMode == "chatgpt" {
+		if err := checkPersonalModel(st, current); err != nil {
+			return nil, err
+		}
 	}
 	switch {
 	case method == "PUT" && part == "draft" && len(p) == 3:

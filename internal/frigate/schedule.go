@@ -9,6 +9,7 @@ import (
 // A schedule stores stable identities, never an executable or credentials.
 // Follow-ups additionally capture the authority of the original assignment.
 type WorkSchedule struct {
+	CodexGrant          *automationGrant  `json:"codex_grant,omitempty"`
 	ID                  string            `json:"id"`
 	Name                string            `json:"name"`
 	Action              string            `json:"action"`
@@ -111,6 +112,7 @@ func saveSchedule(st *State, s WorkSchedule, action string, at time.Time) {
 	st.Schedules[s.ID] = s
 	snapshot := s
 	snapshot.Last = nil
+	snapshot.CodexGrant = nil
 	st.ScheduleRecords = append(st.ScheduleRecords, ScheduleRecord{ID: id(), ScheduleID: s.ID, Kind: "change", Revision: s.Revision,
 		Decided: at, Actor: s.UpdatedBy, ActorName: actorName(st), Timezone: s.Rule.Timezone, Outcome: action, Reason: s.Reason, Snapshot: &snapshot})
 }

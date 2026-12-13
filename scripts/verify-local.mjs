@@ -1,6 +1,7 @@
 // End-to-end validation in a new memory-only workspace. No personal DSH
 // profile, external model, SSH host or pre-existing Frigate instance is used.
 import assert from 'node:assert/strict'
+import { verifyCodexAutomation } from './verify-codex-automation.mjs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { createServer } from 'node:https'
@@ -140,6 +141,10 @@ try {
     await api('settings/credentials',{name:'fixture',ref:'cred',purpose:'model',source:'environment',source_ref:'LOCAL_TEST_ONLY',endpoint})
     await api('settings/providers',{name:'Local',ref:'local',credential_ref:'cred',endpoint})
     await api('settings/models',{name:'Model',ref:'chat',provider_ref:'local',model_id:'frigate-test'})
+    if(codex){
+      await api('settings/codex',{expected_revision:0,auth_mode:'api_key',provider_ref:'local'},'PUT')
+      await api('settings/models',{name:'Codex',ref:'codex-model',engine:'codex',model_id:'frigate-test'})
+    }
     const selected=mirrorTest?{kind:'remote',workspace_ref:'qa',cwd:mirror.environment.cwd,root:mirror.environment.root,default_directory:mirror.environment.directory}:{kind:'local',root:workspace}
     await api('settings/environments',{name:'Test',ref:'test',...selected,access:'read',scope:'all',capacity:1})
     await api('settings/runtime',{expected_revision:1,profile_ref:'frigate',default_model_ref:'chat',default_environment_ref:'test',concurrency:2,timeout_seconds:60},'PUT')
@@ -153,13 +158,13 @@ try {
       assert(mirror.ops.some(([op,path])=>op==='read'&&path===mirror.file))
       console.log('PASS deployment script against isolated loopback SFTP fixture')
     }else{
-      for(const path of ['runtime','environments/test','models/chat']){
+      for(const path of ['runtime','environments/test',codex?'models/codex-model':'models/chat']){
         const {check_id}=await api('settings/'+path+'/check',codex?{engine:'codex'}:{})
         await poll('settings/checks/'+check_id,c=>c.status==='passed')
         console.log('PASS check',path)
       }
       const agent=await api('agents',{spec:{identity:{name:'Integration test'},instructions:'Frigate local role',
-        ...(codex&&{execution:{engine:'codex'}})}})
+        ...(codex&&{execution:{engine:'codex'},model:{ref:'codex-model'}})}})
       const a='agents/'+agent.id
       const session=await api(a+'/debug-sessions',{expected_draft_revision:1})
       const debug='debug-sessions/'+session.id
@@ -184,6 +189,7 @@ try {
       assert(log.items.some(e=>e.type==='action'))
       assert.equal(log.items.filter(e=>e.type==='terminal').length,1)
       console.log('PASS registered platform tool, receipt, transcript and user-visible comment')
+      if(codex)await verifyCodexAutomation(api,base,agent,'api_key',1)
       // Serialize the three real SDK processes at this single test environment.
       // The fake endpoint emits tool calls; all authorization, scheduling and
       // durable history are performed by the production runtime and Go server.
@@ -226,8 +232,27 @@ try {
       console.log('PASS',codex?'mixed Codex + DSH':'DSH','Team delegation, QA artifact, leader resume and human acceptance')
       const waiting=await message('HOLD_OPEN')
       await poll('runs/'+waiting.id,r=>r.status==='running')
+      const personal = {expected_revision:1,auth_mode:'chatgpt'}
+      if(codex) await assert.rejects(api('settings/codex',personal,'PUT'),/codex_busy/)
       await api('runs/'+waiting.id+'/cancel',{})
       await poll('runs/'+waiting.id,r=>r.status==='cancelled')
+      if(codex){
+        const before=calls.length
+        const next=await api('settings/codex',personal,'PUT')
+        assert(next.owned_by_me && next.revision===2)
+        await assert.rejects(message('This session has stale credentials'),/resource_changed/)
+        const {check_id}=await api('settings/models/codex-model/check',{engine:'codex'})
+        const failed=await poll('settings/checks/'+check_id,c=>c.status==='failed')
+        assert.equal(failed.code,'chatgpt_login_required')
+        assert.equal(calls.length,before,'a missing subscription fell back to the API key')
+        await api('settings/codex',{expected_revision:2,auth_mode:'api_key',provider_ref:'local'},'PUT')
+        await assert.rejects(message('Returning to the same provider still requires a new session'),/resource_changed/)
+        const after=await api('works',{title:'TEST_COMMENT after switch',assignee_type:'agent',assignee_id:agent.id})
+        const newRun=await ended({id:after.trigger_result[0].run_id})
+        assert.equal(newRun.plan_snapshot.runtime.model.auth_revision,3)
+        assert(run.agent_version_id && newRun.agent_version_id===run.agent_version_id)
+        console.log('PASS system credential switch rejects stale sessions, no key fallback, same Agent release')
+      }
       await api(debug,undefined,'DELETE')
       const {existsSync}=await import('node:fs')
       for(let i=0;i<100&&existsSync(join(home,'frigate-debug',session.id));i++)await sleep(150)

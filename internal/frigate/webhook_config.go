@@ -36,21 +36,41 @@ type webhookConfig struct {
 type webhookEndpoint struct {
 	UpdatedBy       string
 	UpdaterID       string
+	CodexGrant      *automationGrant `json:",omitempty"`
+	SecretOwner     *automationGrant `json:",omitempty"`
 	Config          webhookConfig
 	Key, SecretHash string
 	Until           time.Time
+}
+
+// This receipt is present only on authorized subscription requests and
+// stays in the admission queue. Neither a later login nor a new secret
+// can upgrade a previously admitted request.
+type webhookGrant struct {
+	ConfigRevision int
+	CodexRevision  int
+}
+
+func (h webhookEndpoint) permitsSubscription(c CodexSettings) bool {
+	return h.Config.Enabled && h.Config.RequireSecret && h.SecretHash != "" &&
+		h.CodexGrant.matches(c) && h.SecretOwner.matches(c)
+}
+
+func subscriptionHook(st *State, team string) bool {
+	return st.Settings.Codex.AuthMode == "chatgpt" && targetUsesCodex(st, "team", team)
 }
 
 // WebhookInput is written only by the receiver. It is also the immutable
 // input snapshot on the root Work, separate from user-editable references.
 type WebhookInput struct {
 	webhookTemplate
-	TeamID     string    `json:"team_id"`
-	ReceiptID  string    `json:"receipt_id"`
-	ReceivedAt time.Time `json:"received_at"`
-	Keywords   []string  `json:"keywords"`
-	Encoding   string    `json:"encoding"`
-	Body       string    `json:"body"`
+	Grant      *webhookGrant `json:"grant,omitempty"`
+	TeamID     string        `json:"team_id"`
+	ReceiptID  string        `json:"receipt_id"`
+	ReceivedAt time.Time     `json:"received_at"`
+	Keywords   []string      `json:"keywords"`
+	Encoding   string        `json:"encoding"`
+	Body       string        `json:"body"`
 }
 
 func webhookToken() string {
@@ -122,8 +142,9 @@ func (c webhookConfig) match(body string) []string {
 // each committed change. Filtered traffic never reads the workspace document.
 type hookRoute struct {
 	webhookEndpoint
-	TeamID string
-	Busy   bool
+	TeamID  string
+	Busy    bool
+	Blocked bool
 }
 type hookIndex struct {
 	mu     sync.RWMutex
@@ -141,7 +162,8 @@ func buildHookRoutes(st *State) map[string]hookRoute {
 	routes := map[string]hookRoute{}
 	for team, h := range st.Webhooks {
 		if t, ok := st.Teams[team]; ok && !t.Archived && h.Config.Enabled {
-			routes[h.Key] = hookRoute{webhookEndpoint: h, TeamID: team}
+			routes[h.Key] = hookRoute{webhookEndpoint: h, TeamID: team,
+				Blocked: subscriptionHook(st, team) && !h.permitsSubscription(st.Settings.Codex)}
 		}
 	}
 	if len(routes) == 0 {
@@ -205,11 +227,16 @@ func (s *Server) webhookAPI(w http.ResponseWriter, r *http.Request, p Principal,
 		update = s.Store.Update
 	}
 	err := update(ctx, func(st *State) error {
+		s.Deployment.Prepare(st)
+		st.Principal = p
 		t, ok := st.Teams[team]
 		h := st.Webhooks[team]
 		if !ok || h.Key == "" {
 			return missing()
 		}
+		c := st.Settings.Codex
+		codex := targetUsesCodex(st, "team", team)
+		subscription := codex && c.AuthMode == "chatgpt"
 		switch {
 		case r.Method == "GET" && len(path) == 3:
 			blockers := []hookBlocker{}
@@ -250,6 +277,9 @@ func (s *Server) webhookAPI(w http.ResponseWriter, r *http.Request, p Principal,
 			res["matched"], res["keywords"] = len(words) > 0 || len(q.Config.Keywords) == 0, words
 			return nil
 		case r.Method == "PUT" && len(path) == 3:
+			if subscription && !c.ownedBy(st) {
+				return forbidden()
+			}
 			if t.Archived {
 				return conflict("team_archived", "Team 已归档")
 			}
@@ -270,17 +300,26 @@ func (s *Server) webhookAPI(w http.ResponseWriter, r *http.Request, p Principal,
 			if q.Enabled && (norm(q.Title) == "" || norm(q.Description) == "") {
 				return invalid("template_required", "启用前请填写标题和工作要求")
 			}
+			if subscription && q.Enabled && !q.RequireSecret {
+				return invalid("webhook_secret_required", "使用个人 ChatGPT 订阅的 Webhook 必须开启 Bearer 密钥，仅可交给可信系统")
+			}
+			h.CodexGrant = nil
+			if codex {
+				h.CodexGrant = automationSigner(st)
+			}
 			if q.RotateKey {
 				h.Key = webhookToken()
 			}
 			if q.RequireSecret {
-				if q.RotateSecret || h.SecretHash == "" {
+				if q.RotateSecret || h.SecretHash == "" || subscription && !h.SecretOwner.matches(c) {
 					secret := webhookToken()
 					h.SecretHash = hookHash(secret)
+					h.SecretOwner = automationSigner(st)
 					res["secret"] = secret
 				}
 			} else {
 				h.SecretHash = ""
+				h.SecretOwner = nil
 			}
 			if q.CooldownSeconds == 0 {
 				h.Until = time.Time{}
@@ -298,6 +337,11 @@ func (s *Server) webhookAPI(w http.ResponseWriter, r *http.Request, p Principal,
 		}
 		if manager {
 			res["path"], res["config"] = "/hooks/"+h.Key, h.Config
+			if subscription {
+				res["codex_subscription_required"] = true
+				res["codex_subscription_owner"] = c.ownedBy(st)
+				res["codex_subscription_ready"] = h.permitsSubscription(c) && c.ownerActive(st)
+			}
 		}
 		return nil
 	})

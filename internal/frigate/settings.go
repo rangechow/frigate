@@ -110,6 +110,7 @@ func (s *Server) resourcePage(st *State, q url.Values) any {
 			r.Kind = "skill"
 		}
 		r.Scope = ""
+		r.Engine = ""
 		r.AuthMode = ""
 		r.CodexSupported = nil
 		if r.Status == "" {
@@ -132,18 +133,20 @@ func (s *Server) resourcePage(st *State, q url.Values) any {
 		}
 		state := "available"
 		p := a.Providers[m.Provider]
-		if !m.Enabled || m.AuthMode != "chatgpt" && !p.Enabled {
+		supported := codexModelSupported(st, m)
+		if !m.Enabled {
 			state = "disabled"
-		} else if m.AuthMode == "chatgpt" {
-			if !v2(st) || s.Deployment == nil || s.Deployment.codexBin == "" {
+		} else if m.Engine == "codex" || m.AuthMode == "chatgpt" {
+			if !supported {
 				state = "unconfigured"
 			}
+		} else if !p.Enabled {
+			state = "disabled"
 		} else if !s.Deployment.usableCredential(a.Credentials[p.Credential], p.Endpoint) {
 			state = "unconfigured"
 		}
-		row := Resource{Kind: "model", Ref: ref, AuthMode: m.AuthMode, Name: m.Name, Default: a.Runtime.DefaultModel == ref, Version: strconv.Itoa(m.Revision), OptionsSchema: m.OptionsSchema, Status: state}
+		row := Resource{Kind: "model", Ref: ref, Engine: m.Engine, AuthMode: m.AuthMode, Name: m.Name, Default: a.Runtime.DefaultModel == ref, Version: strconv.Itoa(m.Revision), OptionsSchema: m.OptionsSchema, Status: state}
 		if s.Deployment != nil && s.Deployment.codexBin != "" {
-			supported := m.AuthMode == "chatgpt" || codexProvider(p, a.Credentials[p.Credential])
 			row.CodexSupported = &supported
 		}
 		rows = append(rows, row)
@@ -174,6 +177,7 @@ type credentialSource struct {
 }
 type runtimeView struct {
 	RuntimeSettings
+	Codex          codexSettingsView  `json:"codex"`
 	MaxConcurrency int                `json:"max_concurrency"`
 	MaxTimeout     int                `json:"max_timeout_seconds"`
 	Managed        bool               `json:"managed_credentials"`
@@ -186,7 +190,7 @@ type runtimeView struct {
 }
 
 func (d *Deployment) runtimeView(st *State) runtimeView {
-	view := runtimeView{RuntimeSettings: st.Settings.Runtime, MaxConcurrency: d.MaxConcurrency, MaxTimeout: d.MaxTimeout, Managed: d.vault != nil, Endpoints: d.Endpoints, Roots: d.Roots, Profiles: d.Profiles, Sources: []credentialSource{},
+	view := runtimeView{RuntimeSettings: st.Settings.Runtime, Codex: st.Settings.Codex.view(st), MaxConcurrency: d.MaxConcurrency, MaxTimeout: d.MaxTimeout, Managed: d.vault != nil, Endpoints: d.Endpoints, Roots: d.Roots, Profiles: d.Profiles, Sources: []credentialSource{},
 		LastCheck: latestCheck(st, "runtime", "", "dsh"), CodexLastCheck: latestCheck(st, "runtime", "", "codex")}
 	for _, name := range d.CredentialEnvs {
 		if envAvailable(name) {
@@ -219,8 +223,8 @@ func (d *Deployment) updateRuntime(st *State, raw json.RawMessage) error {
 		return invalid("invalid_runtime", "Profile、并发或超时超出部署允许范围")
 	}
 	if req.Model != "" {
-		if a.Models[req.Model].AuthMode == "chatgpt" {
-			return invalid("invalid_model", "个人 ChatGPT 模型不能设为系统默认模型")
+		if m := a.Models[req.Model]; m.Engine == "codex" || m.AuthMode == "chatgpt" {
+			return invalid("invalid_model", "Codex 专属模型不能设为系统默认模型")
 		}
 		if _, err := modelFor(st, ResourceBinding{Ref: req.Model}, ""); err != nil {
 			return err
@@ -264,6 +268,9 @@ func (s *Server) settingsAPI(st *State, method string, path []string, q url.Valu
 	if kind == "session-cleanup" {
 		return sessionCleanup(st, method, path, q, raw)
 	}
+	if kind == "codex" && len(path) == 2 && method == "PUT" {
+		return d.updateCodex(st, raw)
+	}
 	if kind == "runtime" && len(path) == 2 && among(method, "GET", "PUT") {
 		if method == "PUT" {
 			if err := d.updateRuntime(st, raw); err != nil {
@@ -276,7 +283,7 @@ func (s *Server) settingsAPI(st *State, method string, path []string, q url.Valu
 		switch {
 		case kind == "checks" && len(path) == 3:
 			c, ok := a.Checks[ref]
-			if !ok || c.Kind == "model" && !modelVisible(st, a.Models[c.Ref]) {
+			if !ok || !c.visible(st) {
 				return nil, missing()
 			}
 			return projectCheck(st, c), nil
@@ -394,7 +401,8 @@ func (d *Deployment) writeSetting(st *State, kind, method, ref string, raw json.
 	case "models":
 		var req struct {
 			settingHeader
-			AuthMode      string                  `json:"auth_mode"`
+			Engine        *string                 `json:"engine"`
+			AuthMode      *string                 `json:"auth_mode"`
 			Provider      string                  `json:"provider_ref"`
 			ModelID       string                  `json:"model_id"`
 			OptionsSchema map[string]OptionSchema `json:"options_schema"`
@@ -409,27 +417,42 @@ func (d *Deployment) writeSetting(st *State, kind, method, ref string, raw json.
 		if err := req.check(st, kind, method, ref, old.Revision); err != nil {
 			return nil, err
 		}
-		if req.AuthMode == "" {
-			req.AuthMode = "api_key"
-		}
-		if !among(req.AuthMode, "api_key", "chatgpt") || old.Revision != 0 && (old.AuthMode == "chatgpt") != (req.AuthMode == "chatgpt") {
-			return nil, invalid("invalid_auth_mode", "请选择有效的模型鉴权方式，已有模型不能更改鉴权方式")
-		}
-		m := ModelSetting{Ref: req.Ref, Name: norm(req.Name), AuthMode: req.AuthMode, Provider: req.Provider, ModelID: req.ModelID, Revision: old.Revision + 1, Enabled: req.Enabled == nil || *req.Enabled, OptionsSchema: req.OptionsSchema}
-		if m.AuthMode == "chatgpt" {
-			if !personalCodexAdmin(st) {
-				return nil, forbidden()
+		m := ModelSetting{Ref: req.Ref, Name: norm(req.Name), Engine: old.Engine, AuthMode: old.AuthMode, OwnerID: old.OwnerID,
+			Provider: req.Provider, ModelID: req.ModelID, Revision: old.Revision + 1, Enabled: req.Enabled == nil || *req.Enabled, OptionsSchema: req.OptionsSchema}
+		if req.Engine != nil {
+			if !among(*req.Engine, "", "dsh", "codex") || old.Revision != 0 && old.Engine != *req.Engine {
+				return nil, invalid("invalid_engine", "请选择有效的执行引擎，已有模型不能更换引擎")
 			}
+			m.Engine = *req.Engine
+		}
+		// Before global configuration, old clients may still write models
+		// without an engine. Omitted authentication preserves their metadata.
+		if req.AuthMode != nil {
+			legacyEcho := old.Revision != 0 && old.Engine == "" && old.AuthMode == *req.AuthMode
+			if m.Engine != "" || a.Codex.AuthMode != "" && !legacyEcho || !among(*req.AuthMode, "", "api_key", "chatgpt") ||
+				old.Revision != 0 && (old.AuthMode == "chatgpt") != (*req.AuthMode == "chatgpt") {
+				return nil, invalid("invalid_auth_mode", "请在 Codex 系统设置中配置认证方式")
+			}
+			m.AuthMode = *req.AuthMode
+		}
+		if m.Engine == "codex" || m.AuthMode == "chatgpt" {
 			if err := validateEngine(st, Execution{Engine: "codex"}); err != nil {
 				return nil, err
 			}
 			if m.Provider != "" {
-				return nil, invalid("invalid_model", "ChatGPT 登录模型无需指定提供方")
+				return nil, invalid("invalid_model", "Codex 模型的提供方由系统设置指定")
 			}
-			m.OwnerID = st.Principal.ID
+			if m.AuthMode == "chatgpt" {
+				if !personalCodexAdmin(st) {
+					return nil, forbidden()
+				}
+				m.OwnerID = st.Principal.ID
+			}
+		} else if !a.Providers[m.Provider].Enabled && (m.Enabled || old.Provider != m.Provider) {
+			return nil, invalid("invalid_model", "请选择有效的模型提供方")
 		}
-		if !modelIDPattern.MatchString(m.ModelID) || m.AuthMode != "chatgpt" && !a.Providers[m.Provider].Enabled && (m.Enabled || old.Provider != m.Provider) {
-			return nil, invalid("invalid_model", "模型 ID 或提供方无效")
+		if !modelIDPattern.MatchString(m.ModelID) {
+			return nil, invalid("invalid_model", "模型 ID 无效")
 		}
 		for key, rule := range m.OptionsSchema {
 			if key != "reasoning_effort" || rule.Type != "string" || len(rule.Enum) < 1 || len(rule.Enum) > 16 || slices.ContainsFunc(rule.Enum, func(v string) bool { return !settingID.MatchString(v) }) {

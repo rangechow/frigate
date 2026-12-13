@@ -132,6 +132,6 @@ export function CodexAccount({onSignedIn}:{onSignedIn:(ready:boolean)=>void}){
         !error&&<p className="muted">授权链接只在发起登录的页面显示。请在原页面完成授权，或取消后重新登录。</p>}
     </div>:connected?<>{hasLimits&&<Usage limits={account.limits!}/>}
       {(account.limits_unavailable||!hasLimits)&&<p className="muted">暂未获取到完整额度，可稍后刷新。</p>}
-    </>:account&&<p className="muted">登录后可使用个人订阅运行 Codex。账号仅供本人使用，API Key 模型可独立使用。</p>}
+    </>:account&&<p className="muted">登录后可使用个人订阅运行 Codex。账号与额度仅本人可见。</p>}
   </Section>;
 }

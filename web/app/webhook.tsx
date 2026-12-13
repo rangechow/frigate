@@ -14,6 +14,7 @@ type Delivery = {
   receipt_id:string; created_at:string; bytes:number; status:string; reason?:string; work_id?:string; identifier?:string;
 };
 type Overview = {
+  codex_subscription_required?:boolean;codex_subscription_owner?:boolean;codex_subscription_ready?:boolean;
   updated_by?:string;
   can_manage:boolean; config?:Config; path?:string; cooldown_until?:string; pending:number;
   blockers:Pick<Work,"id"|"identifier"|"title"|"archived"|"status">[];
@@ -122,10 +123,10 @@ function OverviewPanel({data,refresh,busy,go}:{data:Overview;refresh:()=>void;bu
   </Section>;
 }
 
-function WebhookRules({config:c}:{config:Config}){
+function WebhookRules({config:c,needsGrant}:{config:Config;needsGrant:boolean}){
   return <div className="stack">
     <Section title="过滤与触发">
-      <div className="property"><span>接收状态</span><span>{c.enabled?"已启用":"已停用"}</span></div>
+      <div className="property"><span>接收状态</span><span>{needsGrant?"等待授权":c.enabled?"已启用":"已停用"}</span></div>
       <div className="property"><span>独立密钥</span><span>{c.require_secret?"需要验证":"未启用"}</span></div>
       <div className="property"><span>关键词</span><span className="pre">{c.keywords?.join("\n")||"不过滤"}</span></div>
       {!!c.keywords?.length&&<div className="property"><span>匹配方式</span><span>{c.ignore_case?"忽略大小写":"区分大小写"}</span></div>}
@@ -136,7 +137,9 @@ function WebhookRules({config:c}:{config:Config}){
   </div>;
 }
 
-function WebhookEditor({config,path,endpoint,overview}:{config:Config;path:string;endpoint:string;overview:React.ReactNode}){
+function WebhookEditor({config,path,endpoint,overview,subscription,needsGrant}:{
+  config:Config;path:string;endpoint:string;overview:React.ReactNode;subscription:boolean;needsGrant:boolean;
+}){
   const [draft,setDraft]=useState<Config>();
   const current=draft??config;
   const [sample,setSample]=useState("");
@@ -148,6 +151,7 @@ function WebhookEditor({config,path,endpoint,overview}:{config:Config;path:strin
   const [saved,setSaved]=useState("");
   const {save,pending,error,setError}=useSave();
   const conflict=draft&&draft.revision!==config.revision;
+  const missingSecret=subscription&&current.enabled&&!current.require_secret;
   const keywords=current.keywords??[];
   const hasFilter=keywords.some(k=>k.trim());
   function change(values:Partial<Config>){
@@ -164,6 +168,7 @@ function WebhookEditor({config,path,endpoint,overview}:{config:Config;path:strin
     finally{setTesting(false);}
   }
   async function commit(rotate?:"key"|"secret"){
+    if(missingSecret)return;
     if(rotate&&!window.confirm(`重新生成${rotate==="key"?"接收地址":"独立密钥"}？旧${rotate==="key"?"地址":"密钥"}会立即失效。`))return;
     if(config.require_secret&&!current.require_secret&&!window.confirm("关闭独立密钥验证后，持有地址的系统即可投递。确认关闭？"))return;
     setSaved("");
@@ -180,13 +185,14 @@ function WebhookEditor({config,path,endpoint,overview}:{config:Config;path:strin
         <Section title="接收地址" action={<label className="inline"><input type="checkbox" checked={current.enabled} onChange={e=>change({enabled:e.target.checked})}/>启用接收</label>}>
           <Credential value={location.origin+path} key={path}/>
           <div className="row-line hook-help"><small className="grow">地址含访问凭证，请勿公开。使用 POST 发送非空正文，最大 256 KiB。</small>
-            <button className="subtle" type="button" disabled={!!draft} onClick={()=>void commit("key")}><RotateCw size={14}/>重新生成地址</button>
+            <button className="subtle" type="button" disabled={!!draft||missingSecret} onClick={()=>void commit("key")}><RotateCw size={14}/>重新生成地址</button>
           </div>
           <div className="row-line">
             <label className="inline grow"><input type="checkbox" checked={current.require_secret} onChange={e=>change({require_secret:e.target.checked})}/>启用独立密钥验证</label>
             {config.require_secret&&current.require_secret&&<button className="subtle" type="button" disabled={!!draft} onClick={()=>void commit("secret")}><RotateCw size={14}/>重新生成密钥</button>}
           </div>
           {current.require_secret&&<p className="muted">{config.require_secret?"请求头需携带 Authorization: Bearer <密钥>。":"保存配置后生成密钥，仅展示一次。"}</p>}
+          {missingSecret&&<p className="danger">请先开启独立密钥验证，才能用个人订阅接收 Webhook。</p>}
         </Section>
         <Section title="过滤与触发">
           <Field label="关键词"><textarea rows={3} placeholder={"ERROR\n连接超时"} value={keywords.join("\n")} onChange={e=>change({keywords:e.target.value.split("\n")})}/></Field>
@@ -243,7 +249,7 @@ function WebhookEditor({config,path,endpoint,overview}:{config:Config;path:strin
       <div className="actions">
         <span className="grow" role="status">{saved|| (draft?"有未保存的更改":"")}</span>
         {draft&&<button type="button" onClick={reset} disabled={pending||testing}>放弃更改</button>}
-        <button className="primary" disabled={!draft||conflict||pending||testing}>{pending?"保存中…":"保存配置"}</button>
+        <button className="primary" disabled={(!draft&&!needsGrant)||missingSecret||conflict||pending||testing}>{pending?"保存中…":"保存配置"}</button>
       </div>
     </div>
   </form>;
@@ -306,26 +312,32 @@ export function TeamWebhook({team,go}:{team:Team;go:Go}){
   });
   const data=result.data;
   const config=data?.config;
-  const canEdit=canAutomate&&data?.can_manage&&config&&data.path&&!team.archived;
+  const subscription=!!data?.codex_subscription_required;
+  const needsGrant=subscription&&!!config?.enabled&&data?.codex_subscription_ready===false;
+  const canEdit=canAutomate&&data?.can_manage&&config&&data.path&&!team.archived&&(!subscription||data.codex_subscription_owner);
   const history=showRecords||!config;
   const overview=data&&<OverviewPanel data={data} go={go} refresh={()=>void result.refetch()} busy={result.isFetching}/>;
   return <div className="settings-view">
     <Back onClick={()=>go(`teams/${team.id}`)}>团队详情</Back>
     <Header title="Team Webhook" description={team.name} avatar={<span className="settings-symbol"><Webhook size={24}/></span>}
-      meta={team.archived?<Badge tone="archived">已归档</Badge>:config&&<Badge tone={config.enabled?"published":"unpublished"}>{config.enabled?"已启用":"已停用"}</Badge>}/>
+      meta={team.archived?<Badge tone="archived">已归档</Badge>:needsGrant?<Badge tone="unknown">等待授权</Badge>:config&&<Badge tone={config.enabled?"published":"unpublished"}>{config.enabled?"已启用":"已停用"}</Badge>}/>
     <Banner text={result.error?.message}/>
     {result.isPending&&<Spin/>}
     {data&&<>
       {team.archived&&<p className="notice">此 Team 已归档，Webhook 暂停接收。</p>}
+      {needsGrant&&<p className="notice">当前 Webhook 已停止接收请求，请由订阅所属管理员重新保存配置。</p>}
+      {!history&&data.codex_subscription_required&&<p className="notice">{data.codex_subscription_owner?
+        "此 Team 会使用你的 ChatGPT 订阅。请启用独立密钥验证，只把 Bearer 密钥交给可信系统。保存时若旧密钥不属于当前账号或授权已失效，系统会重新生成密钥。":
+        "此 Team 使用个人 ChatGPT 订阅，须由订阅所属管理员启用独立密钥验证并保存 Webhook。"}</p>}
       {config&&<div className="view-strip">
         <div className="status-tabs" role="group" aria-label="Webhook 页面">
           <button aria-pressed={!history} onClick={()=>setShowRecords(false)}><Settings2 size={15}/>接收配置</button>
           <button aria-pressed={history} onClick={()=>setShowRecords(true)}><History size={15}/>投递记录</button>
         </div>
       </div>}
-      {!history&&config&&!canEdit&&<div className="hook-edit"><WebhookRules config={config}/><aside className="stack">{overview}</aside></div>}
+      {!history&&config&&!canEdit&&<div className="hook-edit"><WebhookRules config={config} needsGrant={needsGrant}/><aside className="stack">{overview}</aside></div>}
       {canEdit&&<div hidden={history}>
-        <WebhookEditor endpoint={endpoint} config={config} path={data.path!} overview={overview}/>
+        <WebhookEditor endpoint={endpoint} config={config} path={data.path!} overview={overview} subscription={subscription} needsGrant={needsGrant}/>
       </div>}
       {history&&<div className="hook-edit"><DeliveryHistory endpoint={endpoint} go={go}/><aside className="stack">{overview}</aside></div>}
     </>}

@@ -227,14 +227,17 @@ func processSchedule(st *State, idx *scheduleIndex, s WorkSchedule, at time.Time
 }
 
 func fireSchedule(st *State, idx *scheduleIndex, s *WorkSchedule, cal *scheduleCalendar, r *ScheduleRecord) error {
+	principal, err := s.dispatchPrincipal(st, r.Mode == "manual")
+	if err != nil {
+		return err
+	}
 	saved := st.Principal
-	st.Principal = principalFor("shared", "user")
+	st.Principal = principal
 	defer func() { st.Principal = saved }()
 	origin := ScheduleOrigin{ScheduleID: s.ID, Name: s.Name, OccurrenceID: r.ID, Mode: r.Mode, Timezone: s.Rule.Timezone,
 		Action: s.Action, Revision: s.Revision, ScheduledFor: *r.ScheduledFor, DispatchedAt: r.Decided}
 	local := origin.ScheduledFor.In(cal.location)
 	var run Run
-	var err error
 	if s.Action == "follow_up" {
 		var t Target
 		t, err = validateFollowUp(st, *s)

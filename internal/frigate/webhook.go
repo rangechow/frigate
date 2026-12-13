@@ -61,7 +61,10 @@ func (b *webhookBatcher[T]) submit(record T, commit func(context.Context, []T) e
 	return group.err
 }
 
-func (h webhookEndpoint) authorized(auth string) bool {
+func (h hookRoute) authorized(auth string) bool {
+	if h.Blocked {
+		return false
+	}
 	if !h.Config.RequireSecret {
 		return true
 	}
@@ -117,6 +120,7 @@ func hookBacklog(st *State) (count, size int) {
 
 func (s *Server) acceptWebhooks(ctx context.Context, requests []*hookRequest) error {
 	return s.Store.Update(ctx, func(st *State) error {
+		s.Deployment.Prepare(st)
 		// Revalidate after waiting for the lock. Apply the effect of each
 		// admission to the next decision, including within this transaction.
 		routes := buildHookRoutes(st)
@@ -135,6 +139,14 @@ func (s *Server) acceptWebhooks(ctx context.Context, requests []*hookRequest) er
 			if !current.authorized(req.auth) {
 				req.record.Status = "unauthorized"
 				continue
+			}
+			var grant *webhookGrant
+			if subscriptionHook(st, current.TeamID) {
+				if !st.Settings.Codex.ownerActive(st) {
+					req.record.Status = "unauthorized"
+					continue
+				}
+				grant = &webhookGrant{ConfigRevision: current.Config.Revision, CodexRevision: st.Settings.Codex.Revision}
 			}
 			if current.Config.Revision != req.revision {
 				req.words = current.Config.match(req.body)
@@ -158,7 +170,7 @@ func (s *Server) acceptWebhooks(ctx context.Context, requests []*hookRequest) er
 			st.HookQueue = append(st.HookQueue, WebhookInput{
 				webhookTemplate: current.Config.webhookTemplate,
 				TeamID:          current.TeamID, ReceiptID: req.record.ReceiptID, ReceivedAt: req.record.Created,
-				Keywords: req.words, Encoding: req.encoding, Body: req.body,
+				Keywords: req.words, Encoding: req.encoding, Body: req.body, Grant: grant,
 			})
 			st.HookRecords = append(st.HookRecords, req.record)
 		}
@@ -266,9 +278,16 @@ func dispatchWebhooks(st *State) bool {
 	}
 	saved := st.Principal
 	defer func() { st.Principal = saved }()
-	st.Principal = principalFor("shared", "user")
 	for _, input := range st.HookQueue[:n] {
 		record := HookRecord{TeamID: input.TeamID, ReceiptID: input.ReceiptID, Status: "failed"}
+		principal, err := webhookPrincipal(st, input)
+		if err != nil {
+			record.Reason = err.Error()
+			st.HookRecords = append(st.HookRecords, record)
+			continue
+		}
+		st.Principal = principal
+		input.Grant = nil
 		typ := "team"
 		result, err := workWrite(st, "", WorkWrite{
 			Title: &input.Title, Description: &input.Description, Acceptance: &input.Acceptance, Priority: &input.Priority,
@@ -287,4 +306,18 @@ func dispatchWebhooks(st *State) bool {
 	}
 	st.HookQueue = st.HookQueue[n:]
 	return true
+}
+
+func webhookPrincipal(st *State, input WebhookInput) (Principal, error) {
+	subscription := subscriptionHook(st, input.TeamID)
+	if !subscription && input.Grant == nil {
+		return principalFor("shared", "user"), nil
+	}
+	h := st.Webhooks[input.TeamID]
+	c := st.Settings.Codex
+	if !subscription || input.Grant == nil || input.Grant.CodexRevision != c.Revision ||
+		input.Grant.ConfigRevision != h.Config.Revision || !h.permitsSubscription(c) {
+		return Principal{}, invalid("webhook_authorization_changed", "Webhook 或 Codex 授权已变化，请核对配置后重新发送")
+	}
+	return automationPrincipal(st, true, h.CodexGrant)
 }

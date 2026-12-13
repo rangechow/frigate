@@ -209,6 +209,9 @@ func routeAllowed(p Principal, path []string, method string) bool {
 }
 
 func canSeeInteractions(p Principal, run Run) bool {
+	if delegatedCodex(runPrincipal(run)) {
+		return p.Mode == "managed" && p.Scope == "admin" && strings.HasPrefix(run.AuthVersion, automationOwner(p.ID, p.AuthVersion))
+	}
 	if run.Plan != nil && run.Plan.Runtime.Model.AuthMode == "chatgpt" {
 		return p.Mode == "managed" && p.Scope == "admin" && p.ID == run.Actor && p.AuthVersion == run.AuthVersion
 	}
@@ -220,7 +223,7 @@ func canAccessInteractions(st *State, path []string, read bool) bool {
 		return true
 	}
 	run := st.Runs[pathPart(path, 1)]
-	if read || st.Principal.CanApprove || run.Plan != nil && run.Plan.Runtime.Model.AuthMode == "chatgpt" {
+	if read || st.Principal.CanApprove || delegatedCodex(runPrincipal(run)) || run.Plan != nil && run.Plan.Runtime.Model.AuthMode == "chatgpt" {
 		return canSeeInteractions(st.Principal, run)
 	}
 	for _, x := range run.Interactions {

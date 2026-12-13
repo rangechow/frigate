@@ -88,7 +88,7 @@ export type Activity = { id: string; type: string; detail: string; created_at: s
 export type Debug = { id: string; draft_revision: number; spec_snapshot: Spec; closed: boolean; created_at: string; plan_snapshot?:Selection };
 export type Resource = {
   kind:string; ref:string; version?:string; name:string; status?:string; access?:"read"|"write";
-  default_directory?:string; default?:boolean; options_schema?:OptionsSchema; codex_supported?:boolean; auth_mode?:ModelAuth;
+  default_directory?:string; default?:boolean; options_schema?:OptionsSchema; engine?:Engine|""; codex_supported?:boolean; auth_mode?:ModelAuth;
 };
 export type TargetScope = {agent_id?:string;agent_name?:string;reason?:string;engine?:Engine;environment_ref?:string;directory?:string;access?:string;model_ref?:string;environment_source?:string};
 export type Target = TargetScope & {version_no?:number;source?:string;outcome:string;context_ref?:string;members?:TargetScope[]};

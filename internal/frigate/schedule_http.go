@@ -65,6 +65,7 @@ func projectScheduleRecord(st *State, r ScheduleRecord, manager bool) ScheduleRe
 }
 
 func projectSchedule(st *State, s WorkSchedule, detail, manager bool) WorkSchedule {
+	s.CodexGrant = nil
 	if !detail || !manager && st.Principal.Scope != "viewer" {
 		s.Template = nil
 		s.Instruction = ""

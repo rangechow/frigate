@@ -24,17 +24,18 @@ type scheduleRequest struct {
 
 type schedulePreview struct {
 	scheduleBlocks
-	Now         time.Time   `json:"now"`
-	Times       []time.Time `json:"times"`
-	WeekCount   int         `json:"week_count"`
-	Targets     []Target    `json:"targets"`
-	First       *Work       `json:"first_work,omitempty"`
-	Instruction string      `json:"instruction,omitempty"`
-	Warnings    []string    `json:"warnings"`
-	Revision    string      `json:"preview_revision"`
-	schedule    WorkSchedule
-	calendar    *scheduleCalendar
-	initial     *WorkWrite
+	CodexSubscription bool        `json:"codex_subscription_required,omitempty"`
+	Now               time.Time   `json:"now"`
+	Times             []time.Time `json:"times"`
+	WeekCount         int         `json:"week_count"`
+	Targets           []Target    `json:"targets"`
+	First             *Work       `json:"first_work,omitempty"`
+	Instruction       string      `json:"instruction,omitempty"`
+	Warnings          []string    `json:"warnings"`
+	Revision          string      `json:"preview_revision"`
+	schedule          WorkSchedule
+	calendar          *scheduleCalendar
+	initial           *WorkWrite
 }
 
 func scheduleDraft(q scheduleRequest, original WorkSchedule) (WorkSchedule, error) {
@@ -159,8 +160,33 @@ func previewSchedule(st *State, q scheduleRequest, original WorkSchedule, at tim
 		p.Warnings = append(p.Warnings, "服务恢复时最多补发最近一期，迟到超过 5 分钟将跳过")
 	}
 
+	codex := item.usesCodex(st, q.Initial)
+	c := st.Settings.Codex
+	p.CodexSubscription = codex && c.AuthMode == "chatgpt"
+	if p.CodexSubscription {
+		if !c.ownedBy(st) {
+			return p, forbidden()
+		}
+		p.Warnings = append(p.Warnings, "自动派发将使用你的 ChatGPT 订阅额度，执行环境与工具仍按普通共享权限检查")
+	}
+	// Only a complete template review signs the target. Resuming an old
+	// plan or requesting a manual occurrence cannot create a new grant.
+	if q.Operation == "create" || q.Operation == "update" {
+		item.CodexGrant = nil
+		if codex {
+			item.CodexGrant = automationSigner(st)
+		}
+	} else if q.Operation == "resume" && !p.CodexSubscription {
+		if g := item.CodexGrant; g != nil && (!codex || g.ID != st.Principal.ID || g.Version != st.Principal.AuthVersion) {
+			item.CodexGrant = nil
+		}
+	}
+	principal, err := automationPrincipal(st, codex, item.CodexGrant)
+	if err != nil {
+		return p, err
+	}
 	saved := st.Principal
-	st.Principal = principalFor("shared", "user")
+	st.Principal = principal
 	defer func() { st.Principal = saved }()
 	local := first.In(cal.location)
 	var t Target
@@ -228,7 +254,11 @@ func previewSchedule(st *State, q scheduleRequest, original WorkSchedule, at tim
 	if !manual {
 		anchor = &first
 	}
-	p.Revision = digest([]any{q.Operation, item.ID, item.Revision, item.Name, item.Action, item.Status, item.Rule, item.Overlap, item.Template,
+	var authRevision int
+	if codex {
+		authRevision = c.Revision
+	}
+	p.Revision = digest([]any{q.Operation, item.ID, item.Revision, item.Name, item.Action, item.Status, item.Rule, item.Overlap, item.Template, item.CodexGrant, authRevision,
 		item.WorkID, item.Target, item.Instruction, q.Initial, anchor, preview(w, p.Targets), st.ScheduleControlRevision})
 	p.schedule = item
 	return p, nil

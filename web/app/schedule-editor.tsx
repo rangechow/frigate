@@ -76,7 +76,7 @@ export function ScheduleProof({preview:p,timezone,kind,follow=false,initial=fals
     </>}
     {p.instruction&&<><h3>本轮跟进要求</h3><p className="pre">{p.instruction}</p></>}
     <PreviewTargets preview={p}/>
-    <small>以普通共享身份派发。{follow||initial?"已绑定的工作沿用原版本，未绑定的工作在首次派发时固定版本。":"实际建单时固定最新发布版本，Team 先启动队长。"}</small>
+    <small>{p.codex_subscription_required?"此计划使用个人 ChatGPT 订阅，须由订阅所属管理员保存。":"以普通共享身份派发。"}{follow||initial?"已绑定的工作沿用原版本，未绑定的工作在首次派发时固定版本。":"实际建单时固定最新发布版本，Team 先启动队长。"}</small>
     {p.warnings?.map((w,i)=><p key={i} className="notice">{w}</p>)}
     <BlockingItems value={p}/>
   </Section>;

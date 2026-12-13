@@ -28,8 +28,18 @@ func settingsSummary(st *State) any {
 		if !modelVisible(st, v) {
 			continue
 		}
-		models = append(models, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "auth_mode": v.AuthMode, "model_id": v.ModelID, "provider_ref": v.Provider,
-			"last_check": check("model", v.Ref, "dsh"), "codex_last_check": check("model", v.Ref, "codex")})
+		model := row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "model_id": v.ModelID,
+			"last_check": check("model", v.Ref, "dsh"), "codex_last_check": check("model", v.Ref, "codex")}
+		if v.Engine != "" {
+			model["engine"] = v.Engine
+		}
+		if v.AuthMode != "" {
+			model["auth_mode"] = v.AuthMode
+		}
+		if v.Provider != "" {
+			model["provider_ref"] = v.Provider
+		}
+		models = append(models, model)
 	}
 	for _, v := range a.Environments {
 		envs = append(envs, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "kind": v.Kind, "access": v.Access, "scope": v.Scope, "capacity": v.Capacity,
@@ -40,7 +50,7 @@ func settingsSummary(st *State) any {
 	}
 	r := a.Runtime
 	return row{"providers": providers, "models": models, "environments": envs, "runtime": row{
-		"protocol": r.Protocol, "concurrency": r.Concurrency, "timeout_seconds": r.Timeout, "default_model_ref": r.DefaultModel,
+		"protocol": r.Protocol, "codex": a.Codex.view(st), "concurrency": r.Concurrency, "timeout_seconds": r.Timeout, "default_model_ref": r.DefaultModel,
 		"default_environment_ref": r.DefaultEnvironment, "last_check": check("runtime", "", "dsh"), "codex_last_check": check("runtime", "", "codex"),
 	}}
 }

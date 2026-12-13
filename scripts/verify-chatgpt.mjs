@@ -1,6 +1,7 @@
 // Run from the repository root after building bin/frigate and runtime/dist.
 // Only the Codex executable is simulated. OAuth URLs are never opened.
 import assert from 'node:assert/strict'
+import { verifyCodexAutomation } from './verify-codex-automation.mjs'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -134,14 +135,18 @@ try {
   assert.equal(offline.limits_unavailable, true)
   assert(!offline.limits?.length)
   unlinkSync(noLimits)
-  await api('settings/models', { name: 'ChatGPT', ref: 'chat', model_id: 'gpt-test', auth_mode: 'chatgpt' })
+  const system = await api('settings/codex', {expected_revision:0,auth_mode:'chatgpt'},'PUT')
+  assert(system.owned_by_me && system.owner_active)
+  assert(!system.owner_id && !system.owner_version)
+  await api('settings/models', { name: 'Codex', ref: 'chat', model_id: 'gpt-test', engine:'codex' })
   const other = await api('people', { name: 'Other', username: 'other', source: 'local', role: 'admin',
     expected_revision: (await api('me')).access_revision, proof: credentials.password })
   await api('auth/logout', {})
   await assert.rejects(account(), / (401|403) /)
   await api('auth/login', { username: 'other', password: other.temporary_password, new_password: randomUUID() })
   assert.equal((await account()).status, 'signed_out')
-  assert(!(await api('settings/models')).items.some(model => model.ref === 'chat'))
+  assert.equal((await api('settings/runtime')).codex.can_edit,false)
+  await assert.rejects(api('settings/codex',{expected_revision:system.revision,auth_mode:'chatgpt'},'PUT'), / 403 /)
   await assert.rejects(api('settings/models/chat/check', { engine: 'codex' }), / 403 /)
   await api('auth/logout', {})
   await api('auth/login', credentials)
@@ -208,6 +213,7 @@ try {
   const workThread = trace().filter(entry => entry.method === 'turn/start').at(-1)
   assert.notEqual(workThread.threadId, resumed.threadId)
 
+  await verifyCodexAutomation(api, base, agent, 'chatgpt', system.revision)
   // Keep one thread running until a second thread has completed a separate
   // turn. This checks actual overlap without relying on a scheduling delay.
   const parallel = await newSession()

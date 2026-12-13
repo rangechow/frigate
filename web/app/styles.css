@@ -580,7 +580,10 @@ textarea.prompt {font-size:13px;line-height:1.75;min-height:216px;background:#f8
 .check-control button {min-height:29px;font-size:12px;padding:4px 9px}
 .runtime-check .check-control {margin:16px 0 11px}
 .runtime-check .check-control button {margin-left:auto}
-.codex-account {margin-bottom:16px;font-size:13px}
+.codex-account {font-size:13px}
+.codex-settings form {margin-top:14px}
+.codex-settings form>.actions {margin-top:14px}
+.codex-settings .notice {margin-top:10px}
 .codex-account>.muted,.codex-authorization,.codex-limits {margin-top:12px}
 .codex-account .panel-head {margin-bottom:12px}
 .codex-account strong {min-width:0;overflow-wrap:anywhere}

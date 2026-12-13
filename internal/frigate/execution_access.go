@@ -19,6 +19,9 @@ func deploymentOf(st *State) *Deployment {
 
 func executionVersion(st *State) string {
 	p := st.Principal
+	if delegatedCodex(p) {
+		return p.AuthVersion
+	}
 	if st.Access.Mode != "" && p.ID == "shared" && p.Scope == "user" {
 		return automationVersion
 	}
@@ -30,6 +33,11 @@ func runPrincipal(r Run) Principal {
 }
 
 func canExecute(st *State, d *Deployment, p Principal) bool {
+	if delegatedCodex(p) {
+		c := st.Settings.Codex
+		return st.Access.Mode == "managed" && c.permits(p) &&
+			authorizedPerson(st, d, Principal{ID: c.OwnerID, Scope: "admin", AuthVersion: c.OwnerVersion})
+	}
 	if st.Access.Mode != "" && p.ID == "shared" {
 		return among(st.Access.Mode, "open", "managed") && p.Scope == "user" && p.AuthVersion == automationVersion
 	}
@@ -123,7 +131,8 @@ func affectedRuns(st *State, personID string) []Run {
 func humanRuns(st *State, personID string, legacy map[string]bool) []Run {
 	var rows []Run
 	for _, r := range st.Runs {
-		if !active(r) || personID != "" && r.Actor != personID {
+		delegated := delegatedCodex(runPrincipal(r)) && st.Settings.Codex.OwnerID == personID
+		if !active(r) || personID != "" && r.Actor != personID && !delegated {
 			continue
 		}
 		if legacy[r.ID] || r.Actor == "shared" && r.AuthScope == "user" && r.AuthVersion == automationVersion {

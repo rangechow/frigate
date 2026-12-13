@@ -87,7 +87,8 @@ func followUpTarget(st *State, w Work) (*FollowUpTarget, Target, error) {
 			continue
 		}
 		bound := st.Bindings[key]
-		if bound.ID != key || bound.Actor != "shared" || bound.AuthScope != "user" || bound.AuthVersion != executionVersion(st) {
+		shared := bound.Actor == "shared" && bound.AuthScope == "user" && bound.AuthVersion == executionVersion(st)
+		if bound.ID != key || !shared && !automationOwnsBinding(st, bound) {
 			return nil, Target{}, invalid("follow_up_identity", "当前执行绑定不可由普通共享身份继续，请由原操作者手动处理")
 		}
 		if v2(st) != (st.Pins[key] != nil) {
@@ -214,7 +215,7 @@ func validateFollowUpRun(st *State, r Run) error {
 	}
 	saved := st.Principal
 	defer func() { st.Principal = saved }()
-	st.Principal = principalFor(r.Actor, r.AuthScope)
+	st.Principal = runPrincipal(r)
 	t, err := validateFollowUp(st, WorkSchedule{WorkID: r.WorkID, Target: r.FollowUp})
 	if err != nil {
 		return err

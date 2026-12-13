@@ -46,6 +46,7 @@ type Deployment struct {
 
 type SettingsState struct {
 	Runtime      RuntimeSettings
+	Codex        CodexSettings
 	Providers    map[string]ProviderSetting
 	Models       map[string]ModelSetting
 	Environments map[string]EnvironmentSetting
@@ -79,12 +80,13 @@ type OptionSchema struct {
 }
 type ModelSetting struct {
 	Ref            string                  `json:"ref"`
+	Engine         string                  `json:"engine,omitempty"`
 	AuthMode       string                  `json:"auth_mode,omitempty"`
 	OwnerID        string                  `json:"owner_id,omitempty"`
 	Name           string                  `json:"name"`
 	Revision       int                     `json:"revision"`
 	Enabled        bool                    `json:"enabled"`
-	Provider       string                  `json:"provider_ref"`
+	Provider       string                  `json:"provider_ref,omitempty"`
 	ModelID        string                  `json:"model_id"`
 	OptionsSchema  map[string]OptionSchema `json:"options_schema,omitempty"`
 	LastCheck      *SettingCheck           `json:"last_check,omitempty"`
@@ -140,6 +142,7 @@ type CredentialOperation struct {
 type SettingCheck struct {
 	ID             string            `json:"id"`
 	Engine         string            `json:"engine,omitempty"`
+	AuthMode       string            `json:"auth_mode,omitempty"`
 	Kind           string            `json:"kind"`
 	Ref            string            `json:"ref"`
 	Status         string            `json:"status"`

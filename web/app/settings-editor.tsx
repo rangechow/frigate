@@ -3,14 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, CircleHelp, KeyRound, Save, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Banner, Field, useSave } from "./components";
-import { api, APIError, canUseChatGPT, date, type ModelAuth, useOperator } from "./data";
+import { api, APIError, date, type Engine, useOperator } from "./data";
 import {
   type Catalog, type Credential, type EditTarget, type Environment, type Model, type Operation, type Provider,
   entityPath, purposes, sourceNames,
 } from "./settings-data";
 
 const titles={providers:"提供方",models:"模型",environments:"执行环境",credentials:"凭据",rotate:"密钥"};
-type FormProps = {catalog:Catalog; target:EditTarget; close:()=>void; saved:(name:string)=>void; rotate:(c:Credential)=>void};
+type FormProps = {catalog:Catalog; target:EditTarget; close:()=>void; saved:(name:string,engine?:Engine)=>void; rotate:(c:Credential)=>void};
 export function SettingsEditor(props:FormProps){
   const dialog=useRef<HTMLDialogElement>(null);
   const {target,close}=props;
@@ -41,9 +41,9 @@ function metadata(target:EditTarget,form:FormData){
       const schema={...target.item?.options_schema};
       if(levels.length)schema.reasoning_effort={type:"string",enum:[...new Set(levels)]};
       else delete schema.reasoning_effort;
-      const mode=target.item?.auth_mode||read("auth_mode");
-      const auth=mode==="chatgpt"?{auth_mode:mode}:{auth_mode:mode||undefined,provider_ref:read("provider_ref")};
-      return {...common,...auth,model_id:read("model_id"),options_schema:schema};
+      // A legacy model has no engine. Preserve its existing binding on edit.
+      const engine=target.item?target.item.engine:read("engine");
+      return {...common,engine:engine||undefined,provider_ref:read("provider_ref")||undefined,model_id:read("model_id"),options_schema:schema};
     }
     case "environments":
       return {...common,kind:read("kind"),workspace_ref:read("workspace_ref"),root:read("root"),cwd:read("cwd"),
@@ -59,10 +59,10 @@ function MetadataForm({catalog,target,close,rotate,saved}:FormProps){
     e.preventDefault();
     const body=metadata(target,new FormData(e.currentTarget));
     const path=item?entityPath(kind,item.ref):"/settings/"+kind;
-    const result=await save<Credential>(path,item?"PUT":"POST",body);
+    const result=await save<Model|Provider|Environment|Credential>(path,item?"PUT":"POST",body);
     if(!result)return;
-    saved(result.name);
-    if(kind==="credentials"&&result.writable&&!result.configured)rotate(result);
+    saved(result.name,"engine" in result?result.engine||undefined:undefined);
+    if("writable" in result&&result.writable&&!result.configured)rotate(result);
     else close();
   }}>
     <div className="two">
@@ -71,7 +71,7 @@ function MetadataForm({catalog,target,close,rotate,saved}:FormProps){
         placeholder="例如 team-default" autoCapitalize="none" spellCheck={false} readOnly={!!item}/></Field>
     </div>
     {kind==="providers"&&<ProviderFields item={target.item} catalog={catalog}/>}
-    {kind==="models"&&<ModelFields item={target.item} catalog={catalog}/>}
+    {kind==="models"&&<ModelFields item={target.item} catalog={catalog} initial={target.engine}/>}
     {kind==="environments"&&<EnvironmentFields item={target.item} catalog={catalog}/>}
     {kind==="credentials"&&<CredentialFields catalog={catalog}/>}
     {kind!=="credentials"&&<label className="inline"><input type="checkbox" name="enabled" defaultChecked={item?.enabled??true}/>启用{titles[kind]}</label>}
@@ -112,24 +112,27 @@ function ProviderFields({catalog,item}:{catalog:Catalog;item?:Provider}){
   </>;
 }
 
-function ModelFields({catalog,item}:{catalog:Catalog;item?:Model}){
-  const personal=canUseChatGPT(useOperator().data);
+function ModelFields({catalog,item,initial}:{catalog:Catalog;item?:Model;initial:Engine}){
+  const me=useOperator().data;
+  const codex=me?.protocol===2&&!!me.codex_enabled;
   const hasProvider=catalog.providers.some(p=>p.enabled);
-  const [mode,setMode]=useState<ModelAuth>(item?.auth_mode||(!item&&personal&&!hasProvider?"chatgpt":"api_key"));
+  const [engine,setEngine]=useState<Engine|"">(item?item.engine||"":codex&&!hasProvider?"codex":initial);
+  const inherited=!!item&&!item.engine;
   return <>
-    {(personal||mode==="chatgpt")&&<Field label="认证方式">
-      <select name="auth_mode" value={mode} disabled={!!item} onChange={e=>setMode(e.target.value as ModelAuth)}>
-        <option value="api_key" disabled={!item&&!hasProvider}>API Key{!item&&!hasProvider&&" · 请先添加提供方"}</option>
-        <option value="chatgpt">ChatGPT Login · 个人订阅</option>
+    <Field label="适用 Harness">
+      <select name="engine" value={engine} disabled={!!item} onChange={e=>setEngine(e.target.value as Engine)}>
+        {inherited&&<option value="">沿用原模型配置</option>}
+        <option value="dsh" disabled={!item&&!hasProvider}>DSH{!item&&!hasProvider&&" · 请先添加提供方"}</option>
+        <option value="codex" disabled={!codex}>Codex{!codex&&" · 未启用"}</option>
       </select>
-      {item&&<small>认证方式在创建后固定。更换方式请添加新模型。</small>}
-    </Field>}
-    {mode==="chatgpt"?<p className="editor-hint">仅本人可通过 Codex 使用该模型，消耗个人订阅额度。保存后在「模型」页切换检查引擎至 Codex，登录 ChatGPT 即可测试。</p>:
-    <Field label="提供方"><select required name="provider_ref" defaultValue={item?.provider_ref||""}>
+      {item&&<small>{inherited?"已有模型保留原绑定。Codex 优先使用系统认证。":"适用 Harness 在创建后固定。"}</small>}
+    </Field>
+    {engine==="codex"?<p className="editor-hint">Codex 统一使用「运行时」中保存的认证配置。</p>:
+    item?.auth_mode!=="chatgpt"&&<Field label="提供方"><select required name="provider_ref" defaultValue={item?.provider_ref||""}>
       <option value="">选择提供方</option>
       {catalog.providers.map(p=><option key={p.ref} value={p.ref} disabled={!p.enabled}>{p.name}{!p.enabled&&" · 已停用"}</option>)}
     </select></Field>}
-    <Field label="模型 ID"><input name="model_id" required spellCheck={false} defaultValue={item?.model_id} placeholder={mode==="chatgpt"?"填写订阅可用的 Codex 模型标识":"填写提供方支持的模型标识"}/></Field>
+    <Field label="模型 ID"><input name="model_id" required spellCheck={false} defaultValue={item?.model_id} placeholder={engine==="codex"?"填写 Codex 可用的模型标识":"填写服务支持的模型标识"}/></Field>
     <Field label="推理强度选项（可选）"><input name="levels" defaultValue={item?.options_schema?.reasoning_effort?.enum?.join(", ")} placeholder="多个选项用逗号分隔"/></Field>
     <p className="editor-hint">仅填写当前模型支持的值。留空时 Agent 沿用模型默认配置。</p>
   </>;

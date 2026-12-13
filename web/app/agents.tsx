@@ -7,10 +7,10 @@ import {
 import { ArchiveFilter, Authors, Back, FilterSelect, ReadOnlyNotice, SearchBox, WriteButton } from "./components";
 import { AgentInspector } from "./agent-inspector";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Agent, api, canUseChatGPT, date, Debug, Draft, emptySpec, Engine, engineName, query, Resource, ResourceBinding, Run, Spec, Team, useAccess, useData, useFilterState, useOperator, usePage, Version } from "./data";
+import { Agent, api, date, Debug, Draft, emptySpec, Engine, engineName, query, Resource, ResourceBinding, Run, Spec, Team, useAccess, useData, useFilterState, useOperator, usePage, Version } from "./data";
 import { Avatar, Badge, Banner, Empty, Field, Go, Header, Section, Spin, useSave } from "./components";
 
-import {available, BindingSelect, codexModel, EngineSelect, EnvironmentSelect, ResourceGuidance, ResourceSelect} from "./resources";
+import {available, BindingSelect, EngineSelect, EnvironmentSelect, harnessModels, ResourceGuidance, ResourceSelect} from "./resources";
 
 const release:Record<string,string>={unpublished:"未发布",published:"已发布",has_draft:"有未发布修改",archived:"已归档"};
 const moduleLabels={skills:"Skills",mcp:"MCP 服务",knowledge:"知识来源"} as const;
@@ -96,7 +96,7 @@ function AgentDetail({agent:a,go}:{agent:Agent;go:Go}){
         <Authors value={a}/>
         <div className="property"><span>当前执行</span><span className={a.active_runs?"presence busy":"presence"}>{a.active_runs?`${a.active_runs} 项执行`:"空闲"}</span></div>
         {versions.data?.[0]&&<>
-          {(operator?.protocol===2||versions.data[0].spec.execution.engine==="codex")&&<div className="property"><span>执行引擎</span><span>{engineName(versions.data[0].spec.execution.engine)}</span></div>}
+          {(operator?.protocol===2||versions.data[0].spec.execution.engine==="codex")&&<div className="property"><span>LLM Harness</span><span>{engineName(versions.data[0].spec.execution.engine)}</span></div>}
           <div className="property"><span>模型</span><span>{versions.data[0].spec.model.ref||"默认"}</span></div>
           <div className="property"><span>执行环境</span><span>{versions.data[0].spec.execution.target||"默认"}</span></div>
           <div className="property"><span>Skills</span><span>{versions.data[0].spec.skills?.length??0}</span></div>
@@ -121,20 +121,23 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
   const [full,setFull]=useState(false);
   const [confirm,setConfirm]=useState(false);
   const dshProfile=useRef<string|undefined>(undefined);
+  const selections=useRef<Partial<Record<Engine,ResourceBinding>>>({});
   const original=data.data?.spec;
   const spec=local??original??emptySpec();
   const codex=spec.execution.engine==="codex";
-  const personal=canUseChatGPT(operator);
-  const choices=resources.data?.filter(r=>r.kind==="model"&&(r.auth_mode!=="chatgpt"||personal))??[];
-  const models=codex?choices.map(codexModel):choices.map(m=>m.auth_mode==="chatgpt"?{...m,status:"codex_only"}:m);
+  const models=harnessModels(resources.data??[],codex?"codex":"dsh");
   const selectedModel=models.find(m=>spec.model.ref?m.ref===spec.model.ref&&(!spec.model.version||m.version===spec.model.version):m.default);
-  const unavailable=selectedModel?.status==="codex_only"||codex&&(legacy||!operator?.codex_enabled);
-  const blocked=unavailable||codex&&!!resources.data&&(!selectedModel||!available(selectedModel));
+  const unavailable=codex&&(legacy||!operator?.codex_enabled);
+  const blocked=unavailable||!legacy&&!!resources.data&&(codex||!!spec.model.ref)&&(!selectedModel||!available(selectedModel));
   const dirty=local!==null&&JSON.stringify(local)!==JSON.stringify(original);
   const update=(part:Partial<Spec>)=>setLocal({...spec,...part});
   function changeEngine(engine:Engine){
     if(engine==="codex")dshProfile.current=spec.execution.profile;
-    update({execution:{...spec.execution,
+    selections.current[codex?"codex":"dsh"]=spec.model;
+    const compatible=harnessModels(resources.data??[],engine);
+    const model=[selections.current[engine],spec.model].find(m=>m&&(!m.ref||compatible.some(r=>
+      r.ref===m.ref&&(!m.version||m.version===r.version)&&available(r))))??{ref:""};
+    update({model,execution:{...spec.execution,
       engine:engine==="dsh"&&(!original?.execution.engine||legacy)?undefined:engine,
       profile:engine==="codex"?undefined:dshProfile.current,
     }});
@@ -159,7 +162,7 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
     }
     if(!dirty&&data.data)return {id,revision:data.data.revision};
     const d=await save<Draft>(`/agents/${id}/draft`,"PUT",{spec,expected_revision:data.data?.revision});
-    if(d){dshProfile.current=undefined;setLocal(null);return {id,revision:d.revision};}
+    if(d){dshProfile.current=undefined;selections.current={};setLocal(null);return {id,revision:d.revision};}
   }
   async function commit(publish:boolean){
     const d=await saveDraft();
@@ -198,17 +201,13 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
             <p>此草稿使用 Codex，当前 v1 启动器仅支持 DSH。切换后请核对模型和运行配置。</p>
             <button type="button" onClick={()=>changeEngine("dsh")}>改用 DSH</button>
           </div>}
-          {operator?.protocol===2&&<Field label="执行引擎">
-            <EngineSelect label="执行引擎" value={spec.execution.engine} enabled={!!operator.codex_enabled} change={changeEngine}/>
-            {!operator.codex_enabled?<small className={codex?"danger":""}>Codex 尚未配置，{codex?"请改用 DSH 或联系部署管理员。":"请联系部署管理员。"}</small>:
-              codex&&<small>{selectedModel?.auth_mode==="chatgpt"?"ChatGPT Login 使用个人订阅额度，只有你可以发起执行。":
-                personal?"可选择个人 ChatGPT 订阅，或通过 API Key 连接支持 Responses API 的服务。":
-                "请选择支持 Responses API 的自定义模型服务，使用部署环境或 Frigate 管理的密钥。"}</small>}
+          {operator?.protocol===2&&<Field label="LLM Harness">
+            <EngineSelect label="LLM Harness" value={spec.execution.engine} enabled={!!operator.codex_enabled} change={changeEngine}/>
+            {!operator.codex_enabled&&<small className={codex?"danger":""}>Codex 尚未配置，{codex?"请改用 DSH 或联系部署管理员。":"请联系部署管理员。"}</small>}
           </Field>}
-          <BindingSelect label="模型" empty="系统默认" resources={models} binding={spec.model} showDefault legacy={legacy} change={model=>update({model})}/>
-          {codex&&!unavailable&&resources.data&&!spec.model.ref&&!selectedModel&&<p className="danger">系统未指定默认模型，请选择支持 Codex 的模型。</p>}
+          <BindingSelect label="模型" empty={codex&&!models.some(m=>m.default)?"选择 Codex 模型":"系统默认"} resources={models} binding={spec.model} showDefault legacy={legacy} change={model=>update({model})}/>
           {legacy&&<Options label="模型参数" binding={spec.model} change={model=>update({model})}/>}
-          {resources.data&&!models.some(available)&&<ResourceGuidance kind="models"/>}
+          {resources.data&&!models.some(available)&&(codex?<p className="notice">暂无兼容模型。{operator?.can_manage?<a href="#/settings/runtime/codex">检查 Codex 认证和模型配置</a>:"请联系管理员。"}</p>:<ResourceGuidance kind="models"/>)}
         </details>
         {Object.entries(moduleLabels).map(([key,label])=>{
           const k=key as keyof typeof moduleLabels;
@@ -305,7 +304,7 @@ function DebugPanel({agentId,revision,dirty,blocked,saveDraft}:{agentId?:string;
         <Badge>{plan?.environment.ref||debug.spec_snapshot.execution.target||"默认环境"}</Badge>
       </div>
       <div className="debug-summary">
-        <div>模型 · {plan?.runtime.model.id||debug.spec_snapshot.model.ref||"默认"}{plan?.runtime.model.auth_mode==="chatgpt"&&" · ChatGPT Login"}</div>
+        <div>模型 · {plan?.runtime.model.id||debug.spec_snapshot.model.ref||"默认"}</div>
         {plan?.environment.directory&&<div>目录 · {plan.environment.directory}（{plan.environment.access==="write"?"读写":"只读"}）</div>}
         <div>Skills · {debug.spec_snapshot.skills?.map(r=>r.ref).join("、")||"无"}</div>
         <div>MCP · {debug.spec_snapshot.mcp?.map(r=>r.ref).join("、")||"无"}</div>

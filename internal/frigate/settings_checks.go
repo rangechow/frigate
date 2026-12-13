@@ -17,14 +17,19 @@ type checkReceipt struct {
 // result can only commit over "running", so it cannot revive an old login.
 func (s *Server) invalidateChatGPTChecks(ctx context.Context, owner string) error {
 	err := s.Store.Update(ctx, func(st *State) error {
+		global := st.Settings.Codex
 		for _, r := range st.Runs {
-			if r.Actor == owner && active(r) && runUsesChatGPT(st, r) {
+			if (r.Actor == owner || global.OwnerID == owner) && active(r) && runUsesChatGPT(st, r) {
 				return conflict("account_busy", "个人订阅有待执行或运行中的任务，请结束后再切换账号")
 			}
 		}
 		for key, c := range st.Settings.Checks {
 			m := st.Settings.Models[c.Ref]
-			if c.Kind == "model" && m.AuthMode == "chatgpt" && m.OwnerID == owner && c.Status != "stale" {
+			account := m.OwnerID
+			if global.AuthMode != "" {
+				account = global.OwnerID
+			}
+			if c.Kind == "model" && usesChatGPT(st, c.Engine, m) && account == owner && c.Status != "stale" {
 				c.Status, c.Code, c.Message = "stale", "", "登录状态已变化，请重新检查"
 				st.Settings.Checks[key] = c
 			}
@@ -49,11 +54,16 @@ func checkVersion(st *State, kind, ref, engine string) string {
 	switch kind {
 	case "model":
 		m := a.Models[ref]
-		if m.AuthMode == "chatgpt" {
-			version = append(version, m.Revision, m.AuthMode, st.Access.version(st.Access.Accounts[m.OwnerID]))
+		provider, owner := m.Provider, m.OwnerID
+		if engine == "codex" && a.Codex.AuthMode != "" {
+			version = append(version, a.Codex)
+			provider, owner = a.Codex.Provider, a.Codex.OwnerID
+		}
+		if usesChatGPT(st, engine, m) {
+			version = append(version, m.Revision, "chatgpt", st.Access.version(st.Access.Accounts[owner]))
 			break
 		}
-		p := a.Providers[m.Provider]
+		p := a.Providers[provider]
 		c := a.Credentials[p.Credential]
 		version = append(version, m.Revision, p.Revision, c.Revision, c.PendingOperation, c.Enabled)
 	case "environment":
@@ -78,10 +88,28 @@ func (c SettingCheck) matches(kind, ref, engine string) bool {
 	}
 	return c.Kind == kind && c.Ref == ref && c.Engine == engine
 }
+func (c SettingCheck) visible(st *State) bool {
+	if c.Kind != "model" {
+		return true
+	}
+	m := st.Settings.Models[c.Ref]
+	// A generic model may previously have used somebody else's subscription.
+	// Older records lack a mode, so don't disclose them across a settings
+	// change when their original scope can no longer be verified.
+	if c.Engine == "codex" && c.AuthMode != "api_key" {
+		if c.AuthMode == "chatgpt" && (c.PrincipalID != st.Principal.ID || !personalCodexAdmin(st)) {
+			return false
+		}
+		if c.ConfigRevision != checkVersion(st, c.Kind, c.Ref, c.Engine) {
+			return false
+		}
+	}
+	return modelVisible(st, m) && (!usesChatGPT(st, c.Engine, m) || ownsChatGPTModel(st, m))
+}
 func latestCheck(st *State, kind, ref, engine string) *SettingCheck {
 	var latest SettingCheck
 	for _, c := range st.Settings.Checks {
-		if c.matches(kind, ref, engine) && c.Created.After(latest.Created) {
+		if c.matches(kind, ref, engine) && c.Created.After(latest.Created) && c.visible(st) {
 			latest = c
 		}
 	}
@@ -122,6 +150,12 @@ func queueCheck(st *State, kind, ref string, raw json.RawMessage) (any, error) {
 		return nil, &problem{Code: "check_rate_limit", Message: "检查过于频繁，请稍后再试", Status: 429}
 	}
 	check := SettingCheck{ID: id(), Kind: kind, Ref: ref, Engine: request.Engine, Status: "pending", Created: t, PrincipalID: st.Principal.ID, ConfigRevision: checkVersion(st, kind, ref, request.Engine)}
+	if kind == "model" && request.Engine == "codex" {
+		check.AuthMode = "api_key"
+		if usesChatGPT(st, request.Engine, st.Settings.Models[ref]) {
+			check.AuthMode = "chatgpt"
+		}
+	}
 	st.Settings.Checks[check.ID] = check
 	st.auditSetting("check."+kind, ref, st.Settings.Runtime.Revision)
 	return checkReceipt{check.ID}, nil
@@ -255,14 +289,15 @@ func (s *Server) runCheck(id string, p Principal) {
 			preparation = d.ValidateEnvironment(snapshot.Environments[c.Ref], plan.Environment.Directory)
 		}
 	}
-	if preparation == nil && plan.Runtime.Model.AuthMode == "chatgpt" {
-		// A check is asynchronous. Reconfirm the owner and the same account
-		// generation immediately before launching the billable model probe.
+	if preparation == nil && c.Kind == "model" && c.Engine == "codex" {
+		// A global switch or a revoked credential may invalidate the probe
+		// while its original key is being resolved outside the transaction.
 		preparation = s.Store.View(ctx, func(st *State) error {
 			st.Principal = p
 			d.Prepare(st)
-			if !ownsChatGPTModel(st, st.Settings.Models[c.Ref]) || st.Settings.Checks[id].Status != "running" ||
-				c.ConfigRevision != checkVersion(st, c.Kind, c.Ref, c.Engine) {
+			current := st.Settings.Checks[id]
+			if current.Status != "running" || current.PrincipalID != p.ID || !authorizedPerson(st, d, p) ||
+				!current.visible(st) || c.ConfigRevision != checkVersion(st, c.Kind, c.Ref, c.Engine) {
 				return forbidden()
 			}
 			return nil

@@ -14,8 +14,18 @@ export type Check = {
 type Checks={last_check?:Check;codex_last_check?:Check};
 export const checkFor=(item:Checks,engine:Engine)=>engine==="codex"?item.codex_last_check:item.last_check;
 
+export type CodexSettings={
+  revision:number;
+  auth_mode:ModelAuth|"";
+  provider_ref?:string;
+  owned_by_me:boolean;
+  owner_active:boolean;
+  can_edit:boolean;
+};
+
 export type RuntimeSettings = Checks & {
   revision:number;
+  codex?:CodexSettings;
   protocol:number;
   profile_ref:string;
   profiles?:string[];
@@ -42,6 +52,7 @@ export type Provider = Entry & {
   credential_ref:string;
 };
 export type Model = Entry & {
+  engine?:Engine|"";
   provider_ref?:string;
   auth_mode?:ModelAuth;
   model_id:string;
@@ -85,7 +96,7 @@ export type Catalog = {
 };
 export type EditTarget =
   | {kind:"providers";item?:Provider}
-  | {kind:"models";item?:Model}
+  | {kind:"models";item?:Model;engine:Engine}
   | {kind:"environments";item?:Environment}
   | {kind:"credentials";item?:undefined}
   | {kind:"rotate";item:Credential};

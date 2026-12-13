@@ -29,6 +29,7 @@ export type ScheduleList = ScheduleAccess & Page<Schedule> & {
 export type Blockers = {blockers?:Work[];blocking_runs?:Run[]};
 export type ScheduleResult = ScheduleAccess & Blockers & {schedule:Schedule;work?:Work;occurrence?:Occurrence};
 export type SchedulePreview = Preview & Blockers & {
+  codex_subscription_required?:boolean;
   times:string[];week_count:number;first_work?:Work;instruction?:string;warnings?:string[];now:string;
 };
 export const scheduleStates:Record<string,string>={

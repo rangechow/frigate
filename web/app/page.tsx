@@ -118,7 +118,7 @@ function App() {
         <AccountControl/>
       </div>
       <div className="content">
-        {scope==="settings"?<Settings page={id}/>:scope==="agents"?<Agents id={id} mode={mode} go={go}/>:scope==="teams"?<Teams id={id} mode={mode} go={go}/>:<Works id={id} mode={mode} tail={tail} go={go}/>}
+        {scope==="settings"?<Settings page={id} harness={mode}/>:scope==="agents"?<Agents id={id} mode={mode} go={go}/>:scope==="teams"?<Teams id={id} mode={mode} go={go}/>:<Works id={id} mode={mode} tail={tail} go={go}/>}
       </div>
     </main>
   </div>;

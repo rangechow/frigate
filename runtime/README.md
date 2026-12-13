@@ -4,7 +4,7 @@
 
 启用 [Codex CLI](../docs/codex.md) 后，`plan.runtime.engine=codex` 选择 [App Server 适配器](src/codex.ts)。Codex 负责推理，[私有 MCP 服务](src/mcp.ts)转发平台操作，[临时工具会话](src/tool-host.ts)复用 DSH 的文件、MCP 和远程工具。这个工具会话不会收到推理密钥，也不会向模型发起请求。
 
-使用 [ChatGPT Login](../docs/codex.md#使用-chatgpt-订阅) 时，v2 启动器须声明 `codex_chatgpt` 能力。计划中的 `runtime.model.auth_mode` 为 `chatgpt`，由官方客户端在 Frigate 专用目录管理个人认证。每次执行独立设置 MCP、Skill 和工作目录，按原生线程 ID 续接。调试清理由官方 `thread/delete` 接口删除目标线程。
+Go 在派发时按 [Codex 系统设置](../docs/codex.md)确定 `runtime.model.auth_mode` 和 `auth_revision`。定时任务和 Webhook 共用同一条派发路径。使用 [ChatGPT Login](../docs/codex.md#使用-chatgpt-订阅) 时，v2 启动器须声明 `codex_chatgpt` 能力，官方客户端在 Frigate 专用目录管理个人认证。每次执行独立设置 MCP、Skill 和工作目录，按原生线程 ID 续接。调试清理由官方 `thread/delete` 接口删除目标线程。
 
 ## 安装与接线
 

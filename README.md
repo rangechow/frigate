@@ -77,16 +77,16 @@ env -u FRIGATE_DATABASE_URL -u FRIGATE_DSH_V2_LAUNCHER \
 
 预览后再启用。最短重复间隔为 15 分钟。计划时刻是开始派发的时间，实际启动取决于执行资源。默认有相关活跃执行就跳过本轮周期任务。周期新建还可要求所有前期工作已完成或已取消。暂停计划只阻止未来触发，已入队的执行可从 Work 单独停止。
 
-服务端在浏览器关闭后继续调度。停机恢复时单次最多迟到 1 小时，周期只补发 5 分钟内最近的一期，主动暂停期间不补发。正式部署用 PostgreSQL 保存计划，内存演示重启会清空。自动执行使用 `shared/user`，无法直接跟进其他身份绑定的工作。详见[权限、触发历史与部署说明](docs/work-schedules.md)。
+服务端在浏览器关闭后继续调度。停机恢复时单次最多迟到 1 小时，周期只补发 5 分钟内最近的一期，主动暂停期间不补发。正式部署用 PostgreSQL 保存计划，内存演示重启会清空。执行身份为 `shared/user`。Codex 任务继承[系统认证](docs/codex.md#自动化授权)，个人订阅计划须由本人保存。详见[权限、触发历史与部署说明](docs/work-schedules.md)。
 
 ## 通过 Team Webhook 派发工作
 
 1. 打开 **Teams → 团队详情 → Webhook**。入口默认停用。权限管理开启时，请先以开发者或管理员身份登录。
 2. 填写标题、工作要求和关键词，例如 `ERROR`。粘贴一条样例测试过滤，确认后勾选 **启用接收** 并保存。
-3. 复制地址，在调用方将其保存为 `WEBHOOK_URL`。未启用独立密钥时，持有该地址即可投递。启用后须额外携带 `Authorization: Bearer <密钥>`，密钥仅在生成时显示。
+3. 复制地址，在调用方将其保存为 `WEBHOOK_URL`。未启用独立密钥时，持有该地址即可投递。涉及 Codex 个人订阅的 Team 必须由订阅本人启用独立密钥。密钥仅在生成时显示，请保存在可信调用方的 `WEBHOOK_SECRET` 中。以下示例使用密钥验证。
 
 ```sh
-curl --request POST "$WEBHOOK_URL" --data-binary 'ERROR 订单服务连接超时'
+curl --request POST "$WEBHOOK_URL" --header "Authorization: Bearer $WEBHOOK_SECRET" --data-binary 'ERROR 订单服务连接超时'
 ```
 
 收到 `202` 后可在 **投递记录** 中按回执编号打开 Work。开启触发冷却会只处理时间窗口内的第一条命中消息。开启未结束工作拦截后，待验收和已阻塞的 Webhook 工作也会阻止新消息。被忽略的消息只保留投递记录，之后不会补发。
@@ -100,8 +100,8 @@ Frigate 内置 Runtime 通过 v2 协议接收任务，默认使用 DeepSeek Harn
 在 Unix 系统上准备 Go 1.22+、Node.js 24.9+、npm 和专用 PostgreSQL 数据库。Frigate 启动时自动建表，同一数据库只运行一个调度进程。
 
 1. 按[部署指南](docs/dsh-settings.md)构建前端和 Runtime，配置数据库、独立管理员密码、模型凭据和工作目录，启动服务。
-2. 完成首次初始化后，以个人管理员身份登录，进入 **Settings** 中的 **DSH Runtime**（启用 Codex 后为 **运行时**）检查运行环境。使用 [ChatGPT Login](docs/codex.md#使用-chatgpt-订阅) 时，可用自己的 Plus / Pro 账号直接添加 Codex 模型。使用 API Key 时，先登记凭据与提供方。两种方式都要检查模型和执行环境。
-3. 在 **Agents** 中测试草稿，核对工作目录、工具权限和会话续接后发布。
+2. 完成首次初始化后，以个人管理员身份登录，进入 **Settings** 中的 **DSH Runtime**（启用 Codex 后为 **运行时**）检查运行环境。选择 Codex 后，在「Codex 认证」统一设置[个人 ChatGPT](docs/codex.md#使用-chatgpt-订阅)或[团队 API Key](docs/codex.md#使用-api-key)，再添加模型并检查工作目录。
+3. 在 **Agents** 中单选 LLM Harness 和兼容的模型。测试草稿，核对工具权限和会话续接后发布。
 4. 部署指南中的 `FRIGATE_DSH_V2_ALLOW=debug` 仅开放调试。要向所有 Agent 和团队派发正式工作，将其改为 `FRIGATE_DSH_V2_ALLOW=debug,work` 并重启服务。
 
 ### 常用配置
@@ -153,7 +153,7 @@ node scripts/verify-webhook.mjs
 ```
 
 - **Codex 与混合团队验收**先设置 `export FRIGATE_CODEX_BIN="$(command -v codex)"`，再运行 `npm --prefix runtime test` 和 `node scripts/verify-local.mjs --codex`。后者使用临时内存服务、真实 Codex 和 DSH 进程、本机模拟模型。详见[验证说明](docs/codex.md#验证)。
-- **ChatGPT 订阅验收**运行 `node scripts/verify-chatgpt.mjs`。使用模拟 OAuth 和 CLI，不访问真实账号。可另用[临时 PostgreSQL 验证停服续接](docs/codex.md#验证)。
+- **ChatGPT 订阅验收**运行 `node scripts/verify-chatgpt.mjs`。使用模拟 OAuth 和 CLI，不访问真实账号。两种 Codex 验收都包含计划和 Webhook，加 `--wait-for-slot` 可等待真实到点派发。可另用[临时 PostgreSQL 验证停服续接](docs/codex.md#验证)。
 - **人员权限验收**先构建前后端，再运行 `node scripts/viewer-smoke.cjs`。使用两个独立浏览器会话检查开放模式、首次开启、匿名浏览、开发者激活、降级、停用和再次开启。需要 Playwright 和 Chromium，可设置 `PLAYWRIGHT` 和 `CHROME` 指定路径。
 - **Webhook 负载验收**会启动本机测试进程，使用测试执行器在 60 秒内接收 6,000 条请求，核对 5,700 条过滤记录和 300 条独立 Work。默认使用内存，设置 `FRIGATE_TEST_DATABASE_URL` 时会向该库写入数据，请使用独立的可丢弃空库。
 - **PostgreSQL 测试**会写入数据。要启用这些测试，运行 `go test` 前将 `FRIGATE_TEST_DATABASE_URL` 指向可丢弃的空库。

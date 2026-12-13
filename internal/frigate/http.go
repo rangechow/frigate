@@ -28,6 +28,7 @@ type Resource struct {
 	Status         string                  `json:"status,omitempty"`
 	Default        bool                    `json:"default,omitempty"`
 	CodexSupported *bool                   `json:"codex_supported,omitempty"`
+	Engine         string                  `json:"engine,omitempty"`
 	AuthMode       string                  `json:"auth_mode,omitempty"`
 	OptionsSchema  map[string]OptionSchema `json:"options_schema,omitempty"`
 	Directory      string                  `json:"default_directory,omitempty"`
@@ -262,7 +263,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A one-time authorization URL must never enter workspace receipts.
-	if path[0] == "settings" && pathPart(path, 1) == "codex" {
+	if path[0] == "settings" && pathPart(path, 1) == "codex" && len(path) > 2 {
 		s.codexAccountAPI(w, r, principal, path, raw)
 		return
 	}
