@@ -85,7 +85,7 @@ func agentAPI(st *State, method string, p []string, q url.Values, raw json.RawMe
 		if err := revision(d.Revision, v.Revision); err != nil {
 			return nil, err
 		}
-		if err := checkSpec(request.Spec); err != nil {
+		if err := checkSpec(st, request.Spec); err != nil {
 			return nil, err
 		}
 		d = changeSpec(d, request.Spec)
@@ -125,6 +125,9 @@ func agentAPI(st *State, method string, p []string, q url.Values, raw json.RawMe
 		}
 		spec := d.Spec
 		spec.Memory = ResourceBinding{}
+		if err := validateEngine(st, spec.Execution); err != nil {
+			return nil, err
+		}
 		session := DebugSession{OwnerID: st.Principal.ID, ID: id(), AgentID: a.ID, Revision: d.Revision, Spec: spec, Created: now()}
 		if v2(st) {
 			sel, err := selectionFor(st, Work{}, spec)

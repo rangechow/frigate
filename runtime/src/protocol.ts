@@ -12,9 +12,12 @@ export interface Plan {
   run_id?: string
   execution_instance?: string
   debug_session_id?: string
+  binding_id?: string
+  thread_id?: string
   agent?: { id: string; version_id?: string; leader?: boolean }
   config?: { instructions?: string; skills?: Resource[]; mcp?: Resource[]; memory?: Resource; knowledge?: Resource[] }
   runtime: {
+    engine?: 'dsh' | 'codex'
     profile: string
     model: Resource & { id: string; provider: string; base_url: string }
     timeout_seconds?: number
@@ -67,19 +70,19 @@ export function frameText(value: unknown) {
 }
 
 // Reject oversized or unterminated messages before executing any action.
-export async function* frames(input: Readable): AsyncGenerator<RecordValue> {
+export async function* frames(input: Readable, max = limit): AsyncGenerator<RecordValue> {
   let buffer = Buffer.alloc(0)
   for await (const data of input) {
     buffer = Buffer.concat([buffer, data])
     let newline: number
     while ((newline = buffer.indexOf(10)) >= 0) {
-      requireValue(newline < limit)
+      requireValue(newline < max)
       const message = JSON.parse(buffer.toString('utf8', 0, newline))
       requireValue(message && typeof message === 'object' && !Array.isArray(message))
       buffer = buffer.subarray(newline + 1)
       yield message
     }
-    requireValue(buffer.length < limit)
+    requireValue(buffer.length < max)
   }
   requireValue(!buffer.length)
 }

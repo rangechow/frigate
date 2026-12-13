@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 const Limit = 1 << 20
 
 var ErrBeforeSubmit = errors.New("运行请求未提交")
+var ErrCapability = fmt.Errorf("%w: 启动器缺少所需能力", ErrBeforeSubmit)
 var ErrLost = errors.New("执行通道中断，结果待确认")
 
 type Process struct {
@@ -31,11 +34,12 @@ type Process struct {
 	Handshake time.Duration
 }
 type Request struct {
-	RunID    string
-	Instance string
-	Plan     any
-	Env      map[string]string
-	Check    string
+	RunID              string
+	Instance           string
+	Plan               any
+	Env                map[string]string
+	Check              string
+	RequiredCapability string
 }
 type Frame struct {
 	V            int             `json:"v"`
@@ -202,6 +206,9 @@ func (p Process) Run(ctx context.Context, q Request, receive Receive) error {
 	case f := <-frames:
 		if f.Type != "ready" {
 			return ErrBeforeSubmit
+		}
+		if q.RequiredCapability != "" && !slices.Contains(f.Capabilities, q.RequiredCapability) {
+			return ErrCapability
 		}
 	case <-timer.C:
 		return ErrBeforeSubmit

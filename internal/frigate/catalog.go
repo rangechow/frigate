@@ -28,8 +28,11 @@ func revision(actual, expected int) error {
 	}
 	return nil
 }
-func checkSpec(s Spec) error {
+func checkSpec(st *State, s Spec) error {
 	if err := safeSpec(s); err != nil {
+		return err
+	}
+	if err := validateEngine(st, s.Execution); err != nil {
 		return err
 	}
 	if norm(s.Identity.Name) == "" || len(s.Identity.Name) > 160 {
@@ -90,7 +93,7 @@ func published(st *State, aid string) (Version, error) {
 	return v, nil
 }
 func createAgent(st *State, s Spec) (AgentView, error) {
-	if err := checkSpec(s); err != nil {
+	if err := checkSpec(st, s); err != nil {
 		return AgentView{}, err
 	}
 	t := now()
@@ -111,7 +114,7 @@ func publish(st *State, aid string, expected int) (Version, error) {
 	if err := revision(d.Revision, expected); err != nil {
 		return Version{}, err
 	}
-	if err := checkSpec(d.Spec); err != nil {
+	if err := checkSpec(st, d.Spec); err != nil {
 		return Version{}, err
 	}
 	if v2(st) {

@@ -35,6 +35,7 @@ type Deployment struct {
 	Resources                                                  []Resource
 	Roots, Profiles, Endpoints, CredentialEnvs, DSHCredentials []string
 	MaxConcurrency, MaxTimeout, Protocol                       int
+	codexBin, codexFingerprint                                 string
 	adminPassword, gatewayToken                                string
 	gatewayUsers                                               map[string]string
 	tlsProxy                                                   bool
@@ -76,29 +77,31 @@ type OptionSchema struct {
 	Enum []string `json:"enum"`
 }
 type ModelSetting struct {
-	Ref           string                  `json:"ref"`
-	Name          string                  `json:"name"`
-	Revision      int                     `json:"revision"`
-	Enabled       bool                    `json:"enabled"`
-	Provider      string                  `json:"provider_ref"`
-	ModelID       string                  `json:"model_id"`
-	OptionsSchema map[string]OptionSchema `json:"options_schema,omitempty"`
-	LastCheck     *SettingCheck           `json:"last_check,omitempty"`
+	Ref            string                  `json:"ref"`
+	Name           string                  `json:"name"`
+	Revision       int                     `json:"revision"`
+	Enabled        bool                    `json:"enabled"`
+	Provider       string                  `json:"provider_ref"`
+	ModelID        string                  `json:"model_id"`
+	OptionsSchema  map[string]OptionSchema `json:"options_schema,omitempty"`
+	LastCheck      *SettingCheck           `json:"last_check,omitempty"`
+	CodexLastCheck *SettingCheck           `json:"codex_last_check,omitempty"`
 }
 type EnvironmentSetting struct {
-	Ref       string        `json:"ref"`
-	Name      string        `json:"name"`
-	Revision  int           `json:"revision"`
-	Enabled   bool          `json:"enabled"`
-	Kind      string        `json:"kind"`
-	Workspace string        `json:"workspace_ref"`
-	Root      string        `json:"root"`
-	Directory string        `json:"default_directory"`
-	Cwd       string        `json:"cwd,omitempty"`
-	Access    string        `json:"access"`
-	Capacity  int           `json:"capacity"`
-	Scope     string        `json:"scope"`
-	LastCheck *SettingCheck `json:"last_check,omitempty"`
+	Ref            string        `json:"ref"`
+	Name           string        `json:"name"`
+	Revision       int           `json:"revision"`
+	Enabled        bool          `json:"enabled"`
+	Kind           string        `json:"kind"`
+	Workspace      string        `json:"workspace_ref"`
+	Root           string        `json:"root"`
+	Directory      string        `json:"default_directory"`
+	Cwd            string        `json:"cwd,omitempty"`
+	Access         string        `json:"access"`
+	Capacity       int           `json:"capacity"`
+	Scope          string        `json:"scope"`
+	LastCheck      *SettingCheck `json:"last_check,omitempty"`
+	CodexLastCheck *SettingCheck `json:"codex_last_check,omitempty"`
 }
 
 func (e EnvironmentSetting) Allows(p Principal) bool {
@@ -133,6 +136,7 @@ type CredentialOperation struct {
 }
 type SettingCheck struct {
 	ID             string            `json:"id"`
+	Engine         string            `json:"engine,omitempty"`
 	Kind           string            `json:"kind"`
 	Ref            string            `json:"ref"`
 	Status         string            `json:"status"`

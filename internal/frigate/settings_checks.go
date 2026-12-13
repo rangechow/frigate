@@ -13,11 +13,14 @@ type checkReceipt struct {
 	ID string `json:"check_id"`
 }
 
-func checkVersion(st *State, kind, ref string) string {
+func checkVersion(st *State, kind, ref, engine string) string {
 	a := st.Settings
 	version := []any{kind, ref, a.Runtime}
 	if st.Routing != nil {
 		version = append(version, st.Routing.Ref)
+	}
+	if d := deploymentOf(st); engine == "codex" && d != nil {
+		version = append(version, engine, d.codexFingerprint)
 	}
 	switch kind {
 	case "model":
@@ -34,17 +37,23 @@ func projectCheck(st *State, c SettingCheck) SettingCheck {
 	if among(c.Status, "running", "pending") && now().Sub(c.Created) > 2*time.Minute {
 		failCheck(&c, "check_timeout")
 	}
-	if c.ConfigRevision != checkVersion(st, c.Kind, c.Ref) {
+	if c.ConfigRevision != checkVersion(st, c.Kind, c.Ref, c.Engine) {
 		c.Status = "stale"
 		c.Message = "配置已变化，需要重新检查"
 		c.Code = ""
 	}
 	return c
 }
-func latestCheck(st *State, kind, ref string) *SettingCheck {
+func (c SettingCheck) matches(kind, ref, engine string) bool {
+	if c.Engine == "" {
+		c.Engine = "dsh"
+	}
+	return c.Kind == kind && c.Ref == ref && c.Engine == engine
+}
+func latestCheck(st *State, kind, ref, engine string) *SettingCheck {
 	var latest SettingCheck
 	for _, c := range st.Settings.Checks {
-		if c.Kind == kind && c.Ref == ref && c.Created.After(latest.Created) {
+		if c.matches(kind, ref, engine) && c.Created.After(latest.Created) {
 			latest = c
 		}
 	}
@@ -56,10 +65,16 @@ func latestCheck(st *State, kind, ref string) *SettingCheck {
 }
 
 func queueCheck(st *State, kind, ref string, raw json.RawMessage) (any, error) {
-	if err := strictSetting(raw, &struct{}{}); err != nil {
+	var request struct {
+		Engine string `json:"engine"`
+	}
+	if err := strictSetting(raw, &request); err != nil {
 		return nil, err
 	}
-	if _, err := makeCheckPlan(st, kind, ref); err != nil {
+	if request.Engine == "" {
+		request.Engine = "dsh"
+	}
+	if _, err := makeCheckPlan(st, kind, ref, request.Engine); err != nil {
 		return nil, err
 	}
 	t := now()
@@ -69,7 +84,7 @@ func queueCheck(st *State, kind, ref string, raw json.RawMessage) (any, error) {
 			recent++
 		}
 		if among(c.Status, "pending", "running") && t.Sub(c.Created) < 2*time.Minute {
-			if c.Kind == kind && c.Ref == ref {
+			if c.matches(kind, ref, request.Engine) {
 				return nil, conflict("check_pending", "此项已有检查正在进行")
 			}
 			inFlight++
@@ -78,7 +93,7 @@ func queueCheck(st *State, kind, ref string, raw json.RawMessage) (any, error) {
 	if inFlight >= 4 || recent >= 20 {
 		return nil, &problem{Code: "check_rate_limit", Message: "检查过于频繁，请稍后再试", Status: 429}
 	}
-	check := SettingCheck{ID: id(), Kind: kind, Ref: ref, Status: "pending", Created: t, PrincipalID: st.Principal.ID, ConfigRevision: checkVersion(st, kind, ref)}
+	check := SettingCheck{ID: id(), Kind: kind, Ref: ref, Engine: request.Engine, Status: "pending", Created: t, PrincipalID: st.Principal.ID, ConfigRevision: checkVersion(st, kind, ref, request.Engine)}
 	st.Settings.Checks[check.ID] = check
 	st.auditSetting("check."+kind, ref, st.Settings.Runtime.Revision)
 	return checkReceipt{check.ID}, nil
@@ -91,6 +106,8 @@ var checkErrors = map[string]string{
 	"credential_unavailable":     "凭据不可用",
 	"credential_source_mismatch": "实际凭据来源与授权配置不一致",
 	"provider_auth_failed":       "模型服务拒绝鉴权，请核对授权",
+	"codex_turn_failed":          "Codex 模型请求失败，请核对服务是否支持 Responses API、模型 ID 和网络连接",
+	"execution_state_unknown":    "未收到模型检查的最终结果，重试可能重复计费",
 	"workspace_mismatch":         "工作区或目录与配置不符",
 	"capability_unavailable":     "当前运行时缺少所需能力",
 	"protocol_mismatch":          "协议版本不兼容",
@@ -129,7 +146,7 @@ func projectCheckResult(c *SettingCheck, result map[string]any, err error) {
 	// Upstream messages, addresses, environment dumps and model output are not
 	// suitable check metadata. Copy only version tuples and known features.
 	c.Versions = map[string]string{}
-	for _, k := range []string{"runtime", "sdk", "dsh", "dsh-remote", "frigate-tools"} {
+	for _, k := range []string{"runtime", "sdk", "dsh", "dsh-remote", "frigate-tools", "codex"} {
 		version, _ := result[k+"_version"].(string)
 		switch versions := result["versions"].(type) {
 		case map[string]string:
@@ -159,7 +176,7 @@ func projectCheckResult(c *SettingCheck, result map[string]any, err error) {
 		}
 	}
 	for _, name := range capabilities {
-		if among(name, "session", "resume", "session_resume", "cancel", "approval", "approvals", "question", "questions", "user_questions", "interaction", "interactions", "action", "actions", "tool", "tools", "platform_tools", "mcp", "skills", "memory", "knowledge", "workspace", "local", "remote", "dsh-remote", "remote_workspace", "usage", "cleanup", "runtime", "model", "environment", "check") {
+		if among(name, "session", "resume", "session_resume", "cancel", "approval", "approvals", "question", "questions", "user_questions", "interaction", "interactions", "action", "actions", "tool", "tools", "platform_tools", "mcp", "skills", "memory", "knowledge", "workspace", "local", "remote", "dsh-remote", "remote_workspace", "usage", "cleanup", "runtime", "model", "environment", "check", "codex") {
 			c.Capabilities = append(c.Capabilities, name)
 		}
 	}
@@ -183,7 +200,7 @@ func (s *Server) runCheck(id string, p Principal) {
 		}
 		c = projectCheck(st, current)
 		if c.Status != "stale" {
-			plan, preparation = makeCheckPlan(st, c.Kind, c.Ref)
+			plan, preparation = makeCheckPlan(st, c.Kind, c.Ref, c.Engine)
 			snapshot = st.Settings
 			c.Status = "running"
 		}

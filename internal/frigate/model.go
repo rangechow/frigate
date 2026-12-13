@@ -23,6 +23,7 @@ type ResourceBinding struct {
 }
 
 type Execution struct {
+	Engine      string `json:"engine,omitempty"`
 	Profile     string `json:"profile,omitempty"`
 	Target      string `json:"target,omitempty"`
 	Directory   string `json:"directory,omitempty"`

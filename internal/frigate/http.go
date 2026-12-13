@@ -21,16 +21,17 @@ import (
 )
 
 type Resource struct {
-	Kind          string                  `json:"kind"`
-	Ref           string                  `json:"ref"`
-	Name          string                  `json:"name"`
-	Version       string                  `json:"version,omitempty"`
-	Status        string                  `json:"status,omitempty"`
-	Default       bool                    `json:"default,omitempty"`
-	OptionsSchema map[string]OptionSchema `json:"options_schema,omitempty"`
-	Directory     string                  `json:"default_directory,omitempty"`
-	Access        string                  `json:"access,omitempty"`
-	Scope         string                  `json:"scope,omitempty"`
+	Kind           string                  `json:"kind"`
+	Ref            string                  `json:"ref"`
+	Name           string                  `json:"name"`
+	Version        string                  `json:"version,omitempty"`
+	Status         string                  `json:"status,omitempty"`
+	Default        bool                    `json:"default,omitempty"`
+	CodexSupported *bool                   `json:"codex_supported,omitempty"`
+	OptionsSchema  map[string]OptionSchema `json:"options_schema,omitempty"`
+	Directory      string                  `json:"default_directory,omitempty"`
+	Access         string                  `json:"access,omitempty"`
+	Scope          string                  `json:"scope,omitempty"`
 }
 type Server struct {
 	access         accessControl

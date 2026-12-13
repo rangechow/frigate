@@ -38,7 +38,7 @@ function App() {
     teams: activeTeams?.length,
   };
   const selected = scope==="works"&&id==="schedules"?"定时任务":
-    scope==="settings" ? settingsTabs.find(t=>t.key===id &&
+    scope==="settings" ? settingsTabs(operator).find(t=>t.key===id &&
       (operator?.can_manage||operator?.mode==="legacy"||!["people","credentials"].includes(id)))?.label :
     scope==="agents" ? agents.data?.find(a=>a.id===id)?.identity.name :
     scope==="teams" ? teams.data?.find(t=>t.id===id)?.name :

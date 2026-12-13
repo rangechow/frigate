@@ -94,6 +94,12 @@ func (d *Deployment) validateEnvironment(e *EnvironmentSetting) error {
 	return d.ValidateEnvironment(*e, e.Directory)
 }
 
+func codexProvider(p ProviderSetting, c CredentialSetting) bool {
+	endpoint, err := url.Parse(p.Endpoint)
+	return err == nil && endpoint.Hostname() != "" && !strings.EqualFold(strings.TrimSuffix(endpoint.Hostname(), "."), "api.deepseek.com") &&
+		among(c.Source, "environment", "managed") && c.Purpose == "model" && c.Endpoint == p.Endpoint
+}
+
 func (s *Server) resourcePage(st *State, q url.Values) any {
 	var rows []Resource
 	for _, r := range st.Resources {
@@ -104,6 +110,7 @@ func (s *Server) resourcePage(st *State, q url.Values) any {
 			r.Kind = "skill"
 		}
 		r.Scope = ""
+		r.CodexSupported = nil
 		if r.Status == "" {
 			r.Status = "available"
 		}
@@ -126,7 +133,12 @@ func (s *Server) resourcePage(st *State, q url.Values) any {
 		} else if !s.Deployment.usableCredential(a.Credentials[p.Credential], p.Endpoint) {
 			state = "unconfigured"
 		}
-		rows = append(rows, Resource{Kind: "model", Ref: ref, Name: m.Name, Default: a.Runtime.DefaultModel == ref, Version: strconv.Itoa(m.Revision), OptionsSchema: m.OptionsSchema, Status: state})
+		row := Resource{Kind: "model", Ref: ref, Name: m.Name, Default: a.Runtime.DefaultModel == ref, Version: strconv.Itoa(m.Revision), OptionsSchema: m.OptionsSchema, Status: state}
+		if s.Deployment != nil && s.Deployment.codexBin != "" {
+			supported := codexProvider(p, a.Credentials[p.Credential])
+			row.CodexSupported = &supported
+		}
+		rows = append(rows, row)
 	}
 	for ref, e := range a.Environments {
 		if e.Scope == "admin" && st.Principal.Scope != "admin" {
@@ -162,10 +174,12 @@ type runtimeView struct {
 	Roots          []string           `json:"roots"`
 	Profiles       []string           `json:"profiles"`
 	LastCheck      *SettingCheck      `json:"last_check,omitempty"`
+	CodexLastCheck *SettingCheck      `json:"codex_last_check,omitempty"`
 }
 
 func (d *Deployment) runtimeView(st *State) runtimeView {
-	view := runtimeView{RuntimeSettings: st.Settings.Runtime, MaxConcurrency: d.MaxConcurrency, MaxTimeout: d.MaxTimeout, Managed: d.vault != nil, Endpoints: d.Endpoints, Roots: d.Roots, Profiles: d.Profiles, Sources: []credentialSource{}, LastCheck: latestCheck(st, "runtime", "")}
+	view := runtimeView{RuntimeSettings: st.Settings.Runtime, MaxConcurrency: d.MaxConcurrency, MaxTimeout: d.MaxTimeout, Managed: d.vault != nil, Endpoints: d.Endpoints, Roots: d.Roots, Profiles: d.Profiles, Sources: []credentialSource{},
+		LastCheck: latestCheck(st, "runtime", "", "dsh"), CodexLastCheck: latestCheck(st, "runtime", "", "codex")}
 	for _, name := range d.CredentialEnvs {
 		if envAvailable(name) {
 			view.Sources = append(view.Sources, credentialSource{"environment", name})
@@ -197,7 +211,7 @@ func (d *Deployment) updateRuntime(st *State, raw json.RawMessage) error {
 		return invalid("invalid_runtime", "Profile、并发或超时超出部署允许范围")
 	}
 	if req.Model != "" {
-		if _, err := modelFor(st, ResourceBinding{Ref: req.Model}); err != nil {
+		if _, err := modelFor(st, ResourceBinding{Ref: req.Model}, ""); err != nil {
 			return err
 		}
 	}
@@ -262,10 +276,15 @@ func (s *Server) settingsAPI(st *State, method string, path []string, q url.Valu
 		case kind == "providers":
 			return settingPage(a.Providers, q, nil, func(v ProviderSetting) string { return v.Ref }), nil
 		case kind == "models":
-			return settingPage(a.Models, q, func(v ModelSetting) ModelSetting { v.LastCheck = latestCheck(st, "model", v.Ref); return v }, func(v ModelSetting) string { return v.Ref }), nil
+			return settingPage(a.Models, q, func(v ModelSetting) ModelSetting {
+				v.LastCheck = latestCheck(st, "model", v.Ref, "dsh")
+				v.CodexLastCheck = latestCheck(st, "model", v.Ref, "codex")
+				return v
+			}, func(v ModelSetting) string { return v.Ref }), nil
 		case kind == "environments":
 			return settingPage(a.Environments, q, func(v EnvironmentSetting) EnvironmentSetting {
-				v.LastCheck = latestCheck(st, "environment", v.Ref)
+				v.LastCheck = latestCheck(st, "environment", v.Ref, "dsh")
+				v.CodexLastCheck = latestCheck(st, "environment", v.Ref, "codex")
 				return v
 			}, func(v EnvironmentSetting) string { return v.Ref }), nil
 		case kind == "credentials":

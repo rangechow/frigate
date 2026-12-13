@@ -111,8 +111,9 @@ func (s *Server) authAPI(w http.ResponseWriter, r *http.Request, p Principal, pa
 		}
 		reply(w, 200, struct {
 			Principal
-			Protocol int `json:"protocol"`
-		}{p, protocol})
+			Protocol     int  `json:"protocol"`
+			CodexEnabled bool `json:"codex_enabled"`
+		}{p, protocol, s.Deployment != nil && s.Deployment.codexBin != ""})
 	}
 	if path[0] == "me" && len(path) == 1 && r.Method == "GET" {
 		respond(p)

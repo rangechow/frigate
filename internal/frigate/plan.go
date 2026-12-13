@@ -100,6 +100,7 @@ type RuntimeModel struct {
 	Options          map[string]any `json:"options,omitempty"`
 }
 type PlanRuntime struct {
+	Engine  string       `json:"engine,omitempty"`
 	Profile string       `json:"profile"`
 	Model   RuntimeModel `json:"model"`
 	Timeout int          `json:"timeout_seconds"`
@@ -178,7 +179,27 @@ type CleanupJob struct {
 	Attempts                             int
 }
 
-func modelFor(st *State, b ResourceBinding) (RuntimeModel, error) {
+// An omitted engine is the original DSH behavior. Leave it omitted when
+// serializing old plans so existing pins and session keys remain valid.
+func validateEngine(st *State, execution Execution) error {
+	switch execution.Engine {
+	case "", "dsh":
+		return nil
+	case "codex":
+		d := deploymentOf(st)
+		if !v2(st) || d == nil || d.codexBin == "" {
+			return invalid("capability_unavailable", "当前部署未启用 Codex CLI，请配置 v2 启动器和 FRIGATE_CODEX_BIN")
+		}
+		if execution.Profile != "" {
+			return invalid("invalid_profile", "Codex CLI 不使用 DSH Profile，请清空该设置")
+		}
+		return nil
+	default:
+		return invalid("invalid_engine", "请选择 DSH 或 Codex CLI 执行引擎")
+	}
+}
+
+func modelFor(st *State, b ResourceBinding, engine string) (RuntimeModel, error) {
 	s := st.Settings
 	if b.Ref == "" {
 		b.Ref = s.Runtime.DefaultModel
@@ -194,6 +215,17 @@ func modelFor(st *State, b ResourceBinding) (RuntimeModel, error) {
 	}
 	if err := validateOptions(m.OptionsSchema, b.Options); err != nil {
 		return RuntimeModel{}, err
+	}
+	if engine == "codex" {
+		if !codexProvider(p, c) {
+			return RuntimeModel{}, invalid("credential_source_mismatch", "Codex CLI 需使用支持 Responses API 的服务地址和环境变量或受管凭据")
+		}
+		for k, v := range b.Options {
+			effort, _ := v.(string)
+			if k != "reasoning_effort" || !among(effort, "none", "minimal", "low", "medium", "high", "xhigh") {
+				return RuntimeModel{}, invalid("invalid_option", "Codex CLI 不支持该模型参数或推理强度")
+			}
+		}
 	}
 	return RuntimeModel{Ref: m.Ref, Version: strconv.Itoa(m.Revision), Provider: m.Provider, ProviderRevision: p.Revision, ID: m.ModelID, Options: b.Options}, nil
 }
@@ -290,12 +322,18 @@ func resolveResources(st *State, s Spec) (map[string]string, error) {
 func selectionFor(st *State, w Work, s Spec) (Selection, error) {
 	var sel Selection
 	var err error
-	sel.Runtime.Profile = s.Execution.Profile
-	if sel.Runtime.Profile == "" {
-		sel.Runtime.Profile = st.Settings.Runtime.Profile
+	if err := validateEngine(st, s.Execution); err != nil {
+		return sel, err
 	}
-	if st.Routing != nil && !slices.Contains(st.Routing.Profiles, sel.Runtime.Profile) {
-		return sel, invalid("invalid_profile", "该 Profile 未获授权")
+	sel.Runtime.Engine = s.Execution.Engine
+	if sel.Runtime.Engine != "codex" {
+		sel.Runtime.Profile = s.Execution.Profile
+		if sel.Runtime.Profile == "" {
+			sel.Runtime.Profile = st.Settings.Runtime.Profile
+		}
+		if st.Routing != nil && !slices.Contains(st.Routing.Profiles, sel.Runtime.Profile) {
+			return sel, invalid("invalid_profile", "该 Profile 未获授权")
+		}
 	}
 	sel.Runtime.Timeout = st.Settings.Runtime.Timeout
 	if sel.Runtime.Timeout == 0 {
@@ -304,7 +342,7 @@ func selectionFor(st *State, w Work, s Spec) (Selection, error) {
 	if s.Execution.Timeout > 0 {
 		sel.Runtime.Timeout = min(sel.Runtime.Timeout, s.Execution.Timeout)
 	}
-	if sel.Runtime.Model, err = modelFor(st, s.Model); err != nil {
+	if sel.Runtime.Model, err = modelFor(st, s.Model, sel.Runtime.Engine); err != nil {
 		return sel, err
 	}
 	if sel.Environment, err = environmentFor(st, w, s.Execution); err != nil {
@@ -315,7 +353,11 @@ func selectionFor(st *State, w Work, s Spec) (Selection, error) {
 	}
 	env := st.Settings.Environments[sel.Environment.Ref]
 	p := st.Settings.Providers[sel.Runtime.Model.Provider]
-	sel.Mapping = digest([]string{env.Kind, env.Workspace, env.Root, env.Cwd, p.Endpoint, p.Credential})
+	mapping := []string{env.Kind, env.Workspace, env.Root, env.Cwd, p.Endpoint, p.Credential}
+	if sel.Runtime.Engine == "codex" {
+		mapping = append(mapping, deploymentOf(st).codexFingerprint)
+	}
+	sel.Mapping = digest(mapping)
 	return sel, nil
 }
 func (sel *Selection) materialize(st *State) {
@@ -323,15 +365,21 @@ func (sel *Selection) materialize(st *State) {
 	sel.Environment.Root, sel.Environment.Workspace, sel.Environment.Cwd = env.Root, env.Workspace, env.Cwd
 	sel.Runtime.Model.BaseURL = st.Settings.Providers[sel.Runtime.Model.Provider].Endpoint
 }
-func makeCheckPlan(st *State, kind, ref string) (ExecutionPlan, error) {
+func makeCheckPlan(st *State, kind, ref, engine string) (ExecutionPlan, error) {
 	plan := ExecutionPlan{Schema: 2, Purpose: "check"}
-	plan.Runtime.Profile = st.Settings.Runtime.Profile
+	if err := validateEngine(st, Execution{Engine: engine}); err != nil {
+		return plan, err
+	}
+	plan.Runtime.Engine = engine
+	if engine != "codex" {
+		plan.Runtime.Profile = st.Settings.Runtime.Profile
+	}
 	plan.Runtime.Timeout = 30
 	var err error
 	switch kind {
 	case "runtime":
 	case "model":
-		plan.Runtime.Model, err = modelFor(st, ResourceBinding{Ref: ref})
+		plan.Runtime.Model, err = modelFor(st, ResourceBinding{Ref: ref}, engine)
 	case "environment":
 		plan.Environment, err = environmentFor(st, Work{Environment: ref}, Execution{})
 	default:
@@ -344,7 +392,9 @@ func makeCheckPlan(st *State, kind, ref string) (ExecutionPlan, error) {
 // Re-evaluate authority and physical mappings, but never select a new default.
 func validatePin(st *State, pin Selection, s Spec) error {
 	s.Model.Ref, s.Model.Version = pin.Runtime.Model.Ref, pin.Runtime.Model.Version
-	s.Execution.Profile = pin.Runtime.Profile
+	if s.Execution.Engine != "codex" {
+		s.Execution.Profile = pin.Runtime.Profile
+	}
 	sel, err := selectionFor(st, Work{Environment: pin.Environment.Ref, Directory: pin.Environment.Directory}, s)
 	if err != nil {
 		return err
@@ -360,6 +410,9 @@ func validatePin(st *State, pin Selection, s Spec) error {
 // v1 resolves resources in the external launcher, but catalog entries that
 // are explicitly administrator-only must not cross that boundary.
 func validateV1Scope(st *State, p Principal, w Work, spec Spec) error {
+	if !among(spec.Execution.Engine, "", "dsh") {
+		return invalid("capability_unavailable", "v1 启动器仅支持 DSH")
+	}
 	if st.Access.Mode == "" || p.Scope == "admin" {
 		return nil
 	}
@@ -427,6 +480,9 @@ func pinTarget(st *State, w Work, t *Target) {
 		for _, versionID := range b.Versions {
 			if err := validateV1Scope(st, st.Principal, w, st.Versions[versionID].Spec); err != nil {
 				t.Outcome, t.Reason = "unavailable", "执行环境或资源仅限管理员使用"
+				if problem, ok := err.(*problem); ok && problem.Code == "capability_unavailable" {
+					t.Reason = err.Error()
+				}
 				break
 			}
 		}
@@ -459,7 +515,7 @@ func pinTarget(st *State, w Work, t *Target) {
 				t.pins[aid] = p
 			}
 		}
-		scope := TargetScope{Environment: p.Environment.Ref, Directory: p.Environment.Directory, Access: p.Environment.Access, Model: p.Runtime.Model.Ref, Source: p.Environment.Source}
+		scope := TargetScope{Engine: p.Runtime.Engine, Environment: p.Environment.Ref, Directory: p.Environment.Directory, Access: p.Environment.Access, Model: p.Runtime.Model.Ref, Source: p.Environment.Source}
 		if err != nil {
 			scope = TargetScope{}
 			t.Outcome, t.Reason = "unavailable", err.Error()
@@ -478,6 +534,7 @@ func pinTarget(st *State, w Work, t *Target) {
 }
 
 type TargetScope struct {
+	Engine      string `json:"engine,omitempty"`
 	Environment string `json:"environment_ref,omitempty"`
 	Directory   string `json:"directory,omitempty"`
 	Access      string `json:"access,omitempty"`

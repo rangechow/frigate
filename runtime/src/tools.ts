@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { defineTool, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
+import { defineTool, parameterSchemaSpecToJsonSchema, validateArgs, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { RecordValue } from './protocol.js'
 
 const string = { type: 'string' } as const
@@ -40,17 +40,31 @@ const tools: Tool[] = [
     payload: a => ({ outcome: a.outcome, reason: a.reason }) }
 ]
 
+// Both transports must project exactly the same role, argument schema and
+// idempotency keys. Never forward model-supplied identities to the scheduler.
+export function platformActions(leader: boolean) {
+  return tools.filter(tool => !tool.leader || leader).map(tool => {
+    const parameters: ParameterSchemaSpec = { ...tool.params, replay_of_operation_id: replay }
+    return {
+      name: 'frigate_' + tool.name, description: tool.description, parameters,
+      inputSchema: parameterSchemaSpecToJsonSchema(parameters) as unknown as RecordValue,
+      action(params: RecordValue, call: string) {
+        if (validateArgs(parameters, params).length) throw new Error('Invalid tool arguments')
+        const key = 'tool-' + createHash('sha256').update(call).digest('hex')
+        return { ...tool.payload(params), idempotency_key: key, type: tool.type,
+          replay_of_operation_id: params.replay_of_operation_id }
+      }
+    }
+  })
+}
+
 export function platformTools(leader: boolean, send: (call: string, action: RecordValue) => Promise<string>) {
-  return tools.filter(tool => !tool.leader || leader).map(tool => defineTool({
-    name: 'frigate_' + tool.name,
-    description: tool.description,
-    parameters: { ...tool.params, replay_of_operation_id: replay },
+  return platformActions(leader).map(tool => defineTool({
+    name: tool.name, description: tool.description, parameters: tool.parameters,
     output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
     async execute(params, exec) {
       const call = String(exec.callId)
-      const key = 'tool-' + createHash('sha256').update(call).digest('hex')
-      return send(call, { ...tool.payload(params), idempotency_key: key, type: tool.type,
-        replay_of_operation_id: params.replay_of_operation_id })
-    }
+      return send(call, tool.action(params, call))
+    },
   }))
 }

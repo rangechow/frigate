@@ -13,8 +13,8 @@ import (
 // out of otherwise public settings. Never embed a full SettingCheck here.
 func settingsSummary(st *State) any {
 	a := st.Settings
-	check := func(kind, key string) any {
-		if v := latestCheck(st, kind, key); v != nil {
+	check := func(kind, key, engine string) any {
+		if v := latestCheck(st, kind, key, engine); v != nil {
 			return map[string]any{"status": v.Status, "capabilities": v.Capabilities}
 		}
 		return nil
@@ -25,10 +25,12 @@ func settingsSummary(st *State) any {
 		providers = append(providers, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled})
 	}
 	for _, v := range a.Models {
-		models = append(models, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "model_id": v.ModelID, "provider_ref": v.Provider, "last_check": check("model", v.Ref)})
+		models = append(models, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "model_id": v.ModelID, "provider_ref": v.Provider,
+			"last_check": check("model", v.Ref, "dsh"), "codex_last_check": check("model", v.Ref, "codex")})
 	}
 	for _, v := range a.Environments {
-		envs = append(envs, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "kind": v.Kind, "access": v.Access, "scope": v.Scope, "capacity": v.Capacity, "last_check": check("environment", v.Ref)})
+		envs = append(envs, row{"name": v.Name, "ref": v.Ref, "enabled": v.Enabled, "kind": v.Kind, "access": v.Access, "scope": v.Scope, "capacity": v.Capacity,
+			"last_check": check("environment", v.Ref, "dsh"), "codex_last_check": check("environment", v.Ref, "codex")})
 	}
 	for _, rows := range [][]row{models, providers, envs} {
 		slices.SortFunc(rows, func(a, b row) int { return strings.Compare(a["ref"].(string), b["ref"].(string)) })
@@ -36,7 +38,7 @@ func settingsSummary(st *State) any {
 	r := a.Runtime
 	return row{"providers": providers, "models": models, "environments": envs, "runtime": row{
 		"protocol": r.Protocol, "concurrency": r.Concurrency, "timeout_seconds": r.Timeout, "default_model_ref": r.DefaultModel,
-		"default_environment_ref": r.DefaultEnvironment, "last_check": check("runtime", ""),
+		"default_environment_ref": r.DefaultEnvironment, "last_check": check("runtime", "", "dsh"), "codex_last_check": check("runtime", "", "codex"),
 	}}
 }
 

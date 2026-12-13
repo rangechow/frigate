@@ -53,6 +53,18 @@ async function smoke(page) {
 
   await page.goto(base.origin+"/#/settings");
   const me=await (await page.request.get(base.origin+"/api/me")).json();
+  const runtimeTab=me.codex_enabled?"运行时":"DSH Runtime";
+  const checkCodex=async (label,root)=>{
+    if(!me.codex_enabled)return;
+    const engine=page.getByLabel("检查引擎",{exact:true});
+    assert.equal(await engine.inputValue(),"dsh");
+    await engine.selectOption("codex");
+    await button(label,root).click();
+    await root.getByText("codex 1.0.0",{exact:true}).waitFor();
+    await engine.selectOption("dsh");
+    await root.getByText("验证通过",{exact:true}).waitFor();
+    assert.equal(await root.getByText("codex 1.0.0",{exact:true}).count(),0);
+  };
   if(me.mode==="setup"){
     await page.locator('input[name="proof"]').fill(FRIGATE_ADMIN_PASSWORD);
     await button("验证并继续").click();
@@ -63,7 +75,7 @@ async function smoke(page) {
     await page.locator('input[name="confirm"]').fill(password);
     await page.locator(".people-option input").check();
     await button("创建并开启").click();
-    await tab("DSH Runtime");
+    await tab(runtimeTab);
   }else{
     await button("登录").click();
     await modal.locator('input[name="username"]').fill(process.env.FRIGATE_TEST_USERNAME || "fixture");
@@ -105,7 +117,7 @@ async function smoke(page) {
     if(TEST_ROOT)await fill("允许的根目录",TEST_ROOT);
     await field("可用范围",modal).selectOption("all");
     await finish("保存执行环境");
-    await tab("DSH Runtime");
+    await tab(runtimeTab);
     await field("默认模型").selectOption(ref("model"));
     await field("默认环境").selectOption(ref("environment"));
     await button("保存默认值").click();
@@ -113,6 +125,7 @@ async function smoke(page) {
   }
   await button("检查运行环境").click();
   await page.locator(".runtime-check").getByText("验证通过",{exact:true}).waitFor();
+  await checkCodex("检查运行环境",page.locator(".runtime-check"));
   await page.getByLabel("指标协议").selectOption("v2");
   await page.locator(".runtime-counters").waitFor();
   await snapshot("runtime");
@@ -122,6 +135,7 @@ async function smoke(page) {
   if(SKIP_SETUP!=="1"){
     await button("检查绑定",row("environment")).click();
     await row("environment").getByText("验证通过",{exact:true}).waitFor();
+    await checkCodex("检查绑定",row("environment"));
   }
   await page.setViewportSize({width:390,height:844});
   await checkWidth();
@@ -129,6 +143,19 @@ async function smoke(page) {
   if(CHECK_MODEL==="1"&&SKIP_SETUP!=="1"){
     await button("测试连接",row("model")).click();
     await row("model").getByText("验证通过",{exact:true}).waitFor();
+    await checkCodex("测试连接",row("model"));
+    if(me.codex_enabled){
+      await start("添加模型","failure");
+      await field("提供方",modal).selectOption(ref("provider"));
+      await fill("模型 ID","codex-failure");
+      await finish("保存模型");
+      await page.getByLabel("检查引擎",{exact:true}).selectOption("codex");
+      await button("测试连接",row("failure")).click();
+      await row("failure").getByText("codex_turn_failed",{exact:true}).waitFor();
+      assert.match(await row("failure").innerText(),/Responses API/);
+      assert.doesNotMatch(await row("failure").innerText(),/private-fixture-error/);
+      await page.getByLabel("检查引擎",{exact:true}).selectOption("dsh");
+    }
   }
   await checkWidth();
   await snapshot("mobile");
@@ -139,6 +166,17 @@ async function smoke(page) {
       await button("新建 Agent").click();
       await field("名称").fill(name(kind));
       await field("Prompt · Markdown").fill("Frigate test fixture.");
+      const engine=field("执行引擎");
+      const codex=me.codex_enabled&&debug;
+      assert.equal(await engine.inputValue(),"dsh");
+      if(codex){
+        await field("运行配置（Profile）").selectOption("frigate");
+        await engine.selectOption("codex");
+        assert.equal(await field("运行配置（Profile）").count(),0);
+        await engine.selectOption("dsh");
+        assert.equal(await field("运行配置（Profile）").inputValue(),"frigate");
+        await engine.selectOption("codex");
+      }
       if(model){
         const options=field("模型").locator("option:not([value=''])");
         await options.first().waitFor({state:"attached"});
@@ -177,6 +215,8 @@ async function smoke(page) {
         await button("仅允许本次").waitFor();
         await snapshot("approval");
         await page.reload();
+        assert.equal(await engine.inputValue(),codex?"codex":"dsh");
+        await page.locator(".debug-panel").getByText(codex?"Codex":"DSH",{exact:true}).waitFor();
         if(hasMemory){
           assert(await page.getByLabel("允许正式工作写入记忆").isChecked());
           assert(await page.getByLabel("query").isChecked());
@@ -217,9 +257,12 @@ async function smoke(page) {
       await button("发布更新").click();
       await button("确认发布").click();
       await page.getByRole("heading",{name:name(kind),exact:true}).waitFor();
+      await button("查看配置").click();
+      await page.locator(".inspected-capabilities").getByText(codex?"Codex":"DSH",{exact:true}).waitFor();
     }
     await createAgent("leader",true);
     await createAgent("member",false);
+    if(me.codex_enabled)console.log("Passed per-engine checks, Codex draft, debug, publication and default DSH member");
     await link("Teams").click();
     await button("新建 Team").click();
     await field("名称").fill(name("team"));
@@ -280,6 +323,10 @@ async function smoke(page) {
     if(environment)await field("执行环境").selectOption(environment);
     await button("预览并确认").click();
     await page.locator(".member-scopes summary").waitFor();
+    if(me.codex_enabled){
+      const scopes=await page.locator(".preview .target-scope").allTextContents();
+      assert(scopes.some(t=>t.includes("Codex"))&&scopes.some(t=>t.includes("DSH")),"Expected mixed engine assignments");
+    }
     await button("保存并派发").click();
     await button("确认完成").click();
     await page.waitForFunction(()=>document.querySelector(".properties .status-picker select")?.value==="done");

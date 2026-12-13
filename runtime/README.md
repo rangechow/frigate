@@ -1,6 +1,8 @@
-# Frigate DSH Runtime
+# Frigate Runtime
 
-该目录实现 [Frigate JSONL v2](../docs/dsh-integration.md#protocol)。一个 Run 对应一个 TypeScript Runtime 进程和一个 DSH 子进程。Go 通过标准输入输出控制 Runtime。Runtime 通过官方 [HarnessClient](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/sdk/client) 调用 DSH。受信任的 [Frigate 工具插件](src/plugin.ts) 在 DSH 内注册工具，经每次启动私有的 Unix 套接字回传平台操作和取消信号。
+该目录实现 [Frigate JSONL v2](../docs/dsh-integration.md#protocol)。Go 通过标准输入输出控制每个 Run 的 TypeScript Runtime 进程。默认引擎通过官方 [HarnessClient](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/sdk/client) 启动 DSH。受信任的 [Frigate 工具插件](src/plugin.ts) 在 DSH 内注册工具，经每次启动私有的 Unix 套接字回传平台操作和取消信号。
+
+启用 [Codex CLI](../docs/codex.md) 后，`plan.runtime.engine=codex` 选择 [App Server 适配器](src/codex.ts)。Codex 负责推理，[私有 MCP 服务](src/mcp.ts)转发平台操作，[临时工具会话](src/tool-host.ts)复用 DSH 的文件、MCP 和远程工具。这个工具会话不会收到推理密钥，也不会向模型发起请求。
 
 ## 安装与接线
 

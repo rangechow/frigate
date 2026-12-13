@@ -8,13 +8,22 @@ const read = async () => {
   return JSON.parse(value);
 };
 const write = (frame) => process.stdout.write(JSON.stringify({v:2,...frame})+"\n");
-write({type:"ready",runtime_version:"2.0.0",capabilities:["session","resume","approval","question","actions","cancel"]});
+const codex=!!process.env.FRIGATE_CODEX_BIN;
+const capabilities=["session","resume","approval","question","actions","cancel"];
+if(codex)capabilities.push("codex");
+write({type:"ready",runtime_version:"2.0.0",capabilities});
 const first=await read();
+if((first.plan.runtime.engine==="codex")!==codex||codex&&first.plan.runtime.profile)throw Error("Unexpected engine or profile");
 if(first.type==="check"){
-  write({type:"check_result",request_id:first.request_id,ok:true,result:{versions:{runtime:"2.0.0"},capabilities:["session","resume","approval","question","actions","cancel"]}});
+  const versions={runtime:"2.0.0"};
+  if(codex)versions.codex="1.0.0";
+  const failed=codex&&first.kind==="model"&&first.plan.runtime.model.id==="codex-failure";
+  const result=failed?{ok:false,code:"codex_turn_failed",error:"private-fixture-error"}:{ok:true,result:{versions,capabilities}};
+  write({type:"check_result",request_id:first.request_id,...result});
   process.stdin.destroy();
 } else {
   const {plan,run_id,execution_instance}=first;
+  if((plan.config.execution.engine==="codex")!==codex)throw Error("Agent and plan engines differ");
   if (first.v!==2 || first.type!=="execute" || plan.run_id!==run_id || plan.execution_instance!==execution_instance || process.env.FRIGATE_DATABASE_URL || process.env.FRIGATE_PASSWORD || process.env.FRIGATE_ADMIN_PASSWORD || !plan.runtime.model.base_url) throw Error("Invalid execution scope");
   let seq=0;
   const emit=(type,data={})=>write({type,run_id,execution_instance,seq:++seq,...data});

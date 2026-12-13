@@ -3,7 +3,7 @@
 import { BookOpen, Brain, CloudUpload, Copy, Cpu, Maximize2, Monitor, Pencil, Play, Plug, Save, Sparkles } from "lucide-react";
 import { useRef, useState } from "react";
 import { Avatar, Back, Badge, Banner, developerRequired, Field, Go, Header, Section, Spin } from "./components";
-import { Agent, date, Draft, Resource, ResourceBinding, Spec, useAccess, useData, useFilterState, usePage, Version } from "./data";
+import { Agent, date, Draft, engineName, Resource, ResourceBinding, Spec, useAccess, useData, useFilterState, usePage, Version } from "./data";
 
 const groups=[
   {key:"skills",title:"Skills",kind:"skill",Icon:Sparkles},
@@ -61,6 +61,7 @@ function BindingInfo({binding:b,resource,empty}:{binding:ResourceBinding;resourc
 }
 
 function Capabilities({spec:s,resources}:{spec:Spec;resources:Resource[]}){
+  const {operator}=useAccess();
   const find=(kind:string,b:ResourceBinding)=>resources.find(r=>(r.kind===kind||kind==="skill"&&r.kind==="skills")
     &&(b.ref?r.ref===b.ref&&(!b.version||b.version===r.version):r.default));
   const model=find("model",s.model);
@@ -68,6 +69,7 @@ function Capabilities({spec:s,resources}:{spec:Spec;resources:Resource[]}){
   const env=find("execution",{ref:e.target??""});
   return <Section title="能力配置" className="capabilities inspected-capabilities">
     <details open><summary><Cpu className="cap-icon model" size={16}/>模型设置<span>{s.model.ref||"系统默认"}</span></summary>
+      {(operator?.protocol===2||e.engine==="codex")&&<div className="property"><span>执行引擎</span><span>{engineName(e.engine)}</span></div>}
       <BindingInfo binding={s.model} resource={model} empty="系统默认"/>
     </details>
     {groups.map(({key,title,kind,Icon})=><details key={key}>
@@ -76,7 +78,7 @@ function Capabilities({spec:s,resources}:{spec:Spec;resources:Resource[]}){
         <p className="muted">未绑定</p>}
     </details>)}
     <details open><summary><Monitor className="cap-icon environment" size={16}/>执行环境<span>{e.target||"系统默认"}</span></summary>
-      <div className="property"><span>运行配置</span><span>{e.profile||"系统默认"}</span></div>
+      {e.engine!=="codex"&&<div className="property"><span>运行配置</span><span>{e.profile||"系统默认"}</span></div>}
       <div className="property"><span>环境</span><span>{env?.name||e.target||"系统默认"}</span></div>
       {env?.access&&<div className="property"><span>目录权限</span><span>{env.access==="write"?"读写":"只读"}</span></div>}
       <div className="property"><span>并发上限</span><span>{e.concurrency??"默认"}</span></div>

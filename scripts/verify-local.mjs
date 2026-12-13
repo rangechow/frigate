@@ -12,10 +12,13 @@ import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { checkAdministrator } from './installation/check.mjs'
 import { mockProvider } from '../runtime/test/provider.mjs'
+import { mockResponses } from '../runtime/test/responses.mjs'
 
 const browser = process.argv.includes('--browser')
 const mirrorTest = process.argv.includes('--remote-fixture')
-assert(!(browser&&mirrorTest),'Choose one fixture per process')
+const codex = process.argv.includes('--codex')
+assert([browser,mirrorTest,codex].filter(Boolean).length<=1,'Choose one fixture per process')
+if(codex)assert(process.env.FRIGATE_CODEX_BIN?.startsWith('/'),'Set FRIGATE_CODEX_BIN to the Codex CLI absolute path')
 const root = realpathSync(mkdtempSync(join(tmpdir(),'frigate-check-')))
 const home=join(root,'home'), workspace=join(root,'workspace')
 if(!mirrorTest)mkdirSync(home,{mode:0o700})
@@ -40,7 +43,26 @@ try {
   const cert=join(root,'tls.crt'),key=join(root,'tls.key'),conf=join(root,'tls.cnf')
   writeFileSync(conf,'[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=san\n[dn]\nCN=127.0.0.1\n[san]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=CA:TRUE\n')
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-days','1','-nodes','-config',conf,'-keyout',key,'-out',cert],{stdio:'pipe'})
+  // Codex's TLS stack distinguishes an issuing CA from its leaf certificate.
+  let serverCert=cert, serverKey=key
+  if(codex){
+    serverCert=join(root,'server.crt')
+    serverKey=join(root,'server.key')
+    const csr=join(root,'server.csr'), extensions=join(root,'server.cnf')
+    writeFileSync(extensions,'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n')
+    execFileSync('openssl',['req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=frigate-local','-keyout',serverKey,'-out',csr],{stdio:'pipe'})
+    execFileSync('openssl',['x509','-req','-days','1','-in',csr,'-CA',cert,'-CAkey',key,'-set_serial','2','-extfile',extensions,'-out',serverCert],{stdio:'pipe'})
+  }
   const calls=[],teamResponses=[]
+  const responses=mockResponses({key:fakeKey,answer:body=>{
+    calls.push(body)
+    if(teamResponses.length)return teamResponses.shift()
+    const history=JSON.stringify(body.input)
+    if(history.includes('HOLD_OPEN'))return null
+    if(history.includes('TEST_COMMENT'))return history.includes('function_call_output')?'reported':
+      {name:'frigate_comment',args:{content:'FRIGATE_MOCK_COMMENT'}}
+    return history.match(/REMEMBER-([a-f0-9]+)/)?.[1]??'FRIGATE_OK'
+  }})
   const model=mockProvider({key:fakeKey,onRequest:b=>calls.push(b)})
   const teamModel=mockProvider({key:fakeKey,answer:b=>{
     calls.push(b)
@@ -58,8 +80,8 @@ try {
     assert(marker && !history.includes('LOCAL_MIRROR_DO_NOT_READ'),'wrong workspace')
     return tools.length===1?{name:'frigate_comment',args:{content:marker}}:'Reported'
   }})
-  provider=createServer({cert:readFileSync(cert),key:readFileSync(key)},(req,res)=>
-    (mirrorTest?remoteModel:teamResponses.length?teamModel:model)(req,res))
+  provider=createServer({cert:readFileSync(serverCert),key:readFileSync(serverKey)},(req,res)=>
+    (codex&&req.url==='/v1/responses'?responses:mirrorTest?remoteModel:teamResponses.length?teamModel:model)(req,res))
   const endpoint='https://127.0.0.1:'+await listen(provider)+'/v1'
   const env={
     PATH:process.env.PATH, HOME:root, FRIGATE_ADMIN_PASSWORD:password, FRIGATE_MEMORY:'1',
@@ -73,7 +95,9 @@ try {
     Object.assign(env,mirror.env)
     env.FRIGATE_DSH_ROOTS=mirror.environment.cwd
   }
+  if(codex)env.FRIGATE_CODEX_BIN=process.env.FRIGATE_CODEX_BIN
   if(browser){
+    env.FRIGATE_CODEX_BIN=process.execPath // only advertised by the browser fixture
     env.FRIGATE_RESOURCES=join(root,'catalog.json')
     writeFileSync(env.FRIGATE_RESOURCES,JSON.stringify([
       {kind:'mcp',ref:'test-mcp',name:'Test MCP',options_schema:{tools:{type:'array',enum:['query','inspect']}}},
@@ -130,11 +154,12 @@ try {
       console.log('PASS deployment script against isolated loopback SFTP fixture')
     }else{
       for(const path of ['runtime','environments/test','models/chat']){
-        const {check_id}=await api('settings/'+path+'/check',{})
+        const {check_id}=await api('settings/'+path+'/check',codex?{engine:'codex'}:{})
         await poll('settings/checks/'+check_id,c=>c.status==='passed')
         console.log('PASS check',path)
       }
-      const agent=await api('agents',{spec:{identity:{name:'Integration test'},instructions:'Frigate local role'}})
+      const agent=await api('agents',{spec:{identity:{name:'Integration test'},instructions:'Frigate local role',
+        ...(codex&&{execution:{engine:'codex'}})}})
       const a='agents/'+agent.id
       const session=await api(a+'/debug-sessions',{expected_draft_revision:1})
       const debug='debug-sessions/'+session.id
@@ -146,9 +171,9 @@ try {
       assert.equal(one.result,marker);assert.equal(two.result,marker)
       assert(two.actual.resumed&&one.session_id===two.session_id)
       assert(!JSON.stringify(two.input_snapshot).includes(marker))
-      assert(!JSON.stringify(calls.at(-1).messages.at(-1)).includes(marker))
-      assert(JSON.stringify(calls.at(-1).messages).includes('Frigate local role'),'missing Agent instructions')
-      console.log('PASS two independent DSH processes resumed one persistent session')
+      assert(!JSON.stringify((codex?calls.at(-1).input:calls.at(-1).messages).at(-1)).includes(marker))
+      assert(JSON.stringify(calls.at(-1)).includes('Frigate local role'),'missing Agent instructions')
+      console.log('PASS two independent',codex?'Codex':'DSH','processes resumed one persistent session')
       await api(a+'/publish',{expected_draft_revision:1})
       const work=await api('works',{title:'TEST_COMMENT',assignee_type:'agent',assignee_id:agent.id})
       const run=await ended({id:work.trigger_result[0].run_id})
@@ -194,7 +219,11 @@ try {
       assert.equal(ready.status,'in_review')
       await api(teamPath,{status:'done',expected_revision:ready.revision},'PUT')
       assert.equal((await api(teamPath)).status,'done')
-      console.log('PASS real DSH Team delegation, QA artifact, leader resume and human acceptance')
+      if(codex){
+        assert.equal(lead.plan_snapshot.runtime.engine,'codex')
+        assert.equal(memberRun.plan_snapshot.runtime.engine??'dsh','dsh')
+      }
+      console.log('PASS',codex?'mixed Codex + DSH':'DSH','Team delegation, QA artifact, leader resume and human acceptance')
       const waiting=await message('HOLD_OPEN')
       await poll('runs/'+waiting.id,r=>r.status==='running')
       await api('runs/'+waiting.id+'/cancel',{})

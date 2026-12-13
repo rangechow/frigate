@@ -3,9 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useState } from "react";
 
 export type Identity = { name: string; description: string; avatar_ref?: string; tags?: string[] };
+export type Engine = "dsh"|"codex";
+export const engineName=(engine?:Engine)=>engine==="codex"?"Codex":"DSH";
 export type Role = "viewer"|"developer"|"admin";
 export type Operator = {
   id:string; scope:string; admin:boolean; can_manage:boolean; can_approve:boolean; can_resolve:boolean; login_enabled:boolean; protocol?:number;
+  codex_enabled?:boolean;
   mode:"open"|"managed"|"setup"|"legacy"; role:Role; name:string; username:string; logged_in:boolean;
   source:"local"|"gateway"|"guest"|"open"|"legacy"; auth_version:string; access_revision:number;
   can_write:boolean; can_automate:boolean; can_control:boolean; initialized:boolean;
@@ -16,7 +19,7 @@ export type ResourceBinding = { ref: string; version?: string; options?: Record<
 export type Spec = {
   identity: Identity; instructions: string; model: ResourceBinding; skills?: ResourceBinding[];
   mcp?: ResourceBinding[]; knowledge?: ResourceBinding[]; memory: ResourceBinding;
-  execution: { profile?: string; target?: string; directory?: string; timeout_seconds?: number; concurrency?: number };
+  execution: { engine?: Engine; profile?: string; target?: string; directory?: string; timeout_seconds?: number; concurrency?: number };
 };
 type Attribution = { created_by?:string; updated_by?:string };
 export type Agent = Attribution & { id: string; identity: Identity; release_status: string; version_no?: number; active_runs: number; revision: number; archived: boolean; published_version_id?: string };
@@ -47,7 +50,7 @@ export type Work = Attribution & {
 };
 export type Trigger = {type:string; source?:string; content?:string; comment_id?:string; revision?:number;source_run_id?:string};
 export type Selection = {
-  runtime:{profile:string;model:{ref:string;id:string;provider:string;version?:string};timeout_seconds?:number};
+  runtime:{engine?:Engine;profile?:string;model:{ref:string;id:string;provider:string;version?:string};timeout_seconds?:number};
   environment:{ref:string;directory:string;access:string;kind:string;source:string;revision?:number};
   resource_versions?:Record<string,string>;
 };
@@ -83,9 +86,9 @@ export type Activity = { id: string; type: string; detail: string; created_at: s
 export type Debug = { id: string; draft_revision: number; spec_snapshot: Spec; closed: boolean; created_at: string; plan_snapshot?:Selection };
 export type Resource = {
   kind:string; ref:string; version?:string; name:string; status?:string; access?:"read"|"write";
-  default_directory?:string; default?:boolean; options_schema?:OptionsSchema;
+  default_directory?:string; default?:boolean; options_schema?:OptionsSchema; codex_supported?:boolean;
 };
-export type TargetScope = {agent_id?:string;agent_name?:string;reason?:string;environment_ref?:string;directory?:string;access?:string;model_ref?:string;environment_source?:string};
+export type TargetScope = {agent_id?:string;agent_name?:string;reason?:string;engine?:Engine;environment_ref?:string;directory?:string;access?:string;model_ref?:string;environment_source?:string};
 export type Target = TargetScope & {version_no?:number;source?:string;outcome:string;context_ref?:string;members?:TargetScope[]};
 export type Preview = { targets: Target[]; preview_revision: string; follow_ups?: FollowUp[] };
 export type EventLine = { sequence: number; type: string; payload: unknown; created_at: string };

@@ -2,7 +2,7 @@
 import {useEffect, useRef, useState} from "react";
 import {scheduleTime} from "./schedule-time";
 import {ChevronDown, ShieldQuestion, MessagesSquare, Play} from "lucide-react";
-import {api, date, type EventLine, type FollowUp, type Interaction, live, type Preview, type Question, type RetryPreview, type Run, useAccess, useData, useOperator} from "./data";
+import {api, date, engineName, type EventLine, type FollowUp, type Interaction, live, type Preview, type Question, type RetryPreview, type Run, useAccess, useData, useOperator} from "./data";
 import {Avatar, Badge, Banner, Field, PreviewTargets, Spin, useSave} from "./components";
 
 const triggerLabels:Record<string,string>={
@@ -193,7 +193,7 @@ function Evidence({run:r}:{run:Run}){
       <p>计划 {scheduleTime(r.schedule.scheduled_for_utc,r.schedule.timezone)}</p>
       <p>派发 {scheduleTime(r.schedule.dispatched_at,r.schedule.timezone,true)}</p>
     </>}
-    {r.protocol&&<p>协议 v{r.protocol}{plan?.runtime.profile&&" · "+plan.runtime.profile}</p>}
+    {r.protocol&&<p>协议 v{r.protocol}{r.protocol===2&&" · "+engineName(plan?.runtime.engine||r.config_snapshot.execution.engine)}{plan?.runtime.profile&&" · "+plan.runtime.profile}</p>}
     {plan&&<>
       <p>计划 · {plan.runtime.model.ref} / {plan.environment.ref} · {plan.environment.access==="write"?"读写":"只读"}</p>
       {plan.environment.directory&&<p>{plan.environment.directory}</p>}

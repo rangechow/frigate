@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sync"
 	"time"
@@ -29,19 +30,59 @@ func (s *Scheduler) ConfigureRuntime(server *Server) error {
 	}
 	return nil
 }
+
+// Older v2 launchers ignore new plan fields. Require the selected backend
+// before sending a Codex plan, including for checks that make model requests.
+func (s *Scheduler) runRuntime(ctx context.Context, engine string, req dsh.Request, receive dsh.Receive) error {
+	switch engine {
+	case "", "dsh":
+	case "codex":
+		if s.Deployment == nil || s.Deployment.codexBin == "" {
+			return dsh.ErrCapability
+		}
+		bin, err := s.Deployment.codexPath(s.Deployment.codexBin)
+		if err != nil || bin != s.Deployment.codexBin {
+			return dsh.ErrCapability
+		}
+		req.RequiredCapability = engine
+		if req.Env == nil {
+			req.Env = map[string]string{}
+		} else {
+			req.Env = maps.Clone(req.Env)
+		}
+		req.Env["FRIGATE_CODEX_BIN"] = bin
+	default:
+		return dsh.ErrCapability
+	}
+	return s.V2.Run(ctx, req, receive)
+}
+
 func (s *Scheduler) check(ctx context.Context, kind string, plan ExecutionPlan, env map[string]string) (map[string]any, error) {
 	var result map[string]any
-	err := s.V2.Run(ctx, dsh.Request{Instance: id(), Plan: plan, Check: kind, Env: env}, func(f dsh.Frame, _ dsh.Send) error {
+	err := s.runRuntime(ctx, plan.Runtime.Engine, dsh.Request{Instance: id(), Plan: plan, Check: kind, Env: env}, func(f dsh.Frame, _ dsh.Send) error {
 		if !f.OK || f.Result == nil {
 			if f.Code != "" {
 				return errors.New(f.Code)
 			}
 			return errors.New("check_failed")
 		}
+		// Legacy checks may omit the engine, but an explicit result for a
+		// different engine must never be shown as a successful check.
+		if actual, ok := f.Result["engine"]; ok {
+			expected := plan.Runtime.Engine
+			if expected == "" {
+				expected = "dsh"
+			}
+			if actual != expected {
+				return errors.New("protocol_mismatch")
+			}
+		}
 		result = f.Result
 		return nil
 	})
-	if errors.Is(err, dsh.ErrBeforeSubmit) {
+	if errors.Is(err, dsh.ErrCapability) {
+		err = errors.New("capability_unavailable")
+	} else if errors.Is(err, dsh.ErrBeforeSubmit) {
 		err = errors.New("protocol_mismatch")
 	}
 	return result, err
@@ -199,7 +240,7 @@ func (s *Scheduler) executeV2(ctx context.Context, r Run) {
 	answers, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started, accepted, session := false, false, ""
-	err = s.V2.Run(ctx, dsh.Request{RunID: r.ID, Instance: r.Instance, Plan: payload, Env: env}, func(f dsh.Frame, send dsh.Send) error {
+	err = s.runRuntime(ctx, plan.Runtime.Engine, dsh.Request{RunID: r.ID, Instance: r.Instance, Plan: payload, Env: env}, func(f dsh.Frame, send dsh.Send) error {
 		op, end := context.WithTimeout(context.Background(), 10*time.Second)
 		defer end()
 		switch f.Type {
@@ -326,11 +367,13 @@ func (s *Scheduler) executeV2(ctx context.Context, r Run) {
 		<-stopping
 	}
 	if errors.Is(err, dsh.ErrBeforeSubmit) {
-		err = nil
 		terminal = Frame{Type: "failed", Code: "launcher_start_failed", Error: "启动器或版本握手失败，未提交执行"}
 		if ctx.Err() != nil {
 			terminal = Frame{Type: "cancelled"}
+		} else if errors.Is(err, dsh.ErrCapability) {
+			terminal = Frame{Type: "failed", Code: "capability_unavailable", Error: "启动器不支持所选执行引擎，未提交执行"}
 		}
+		err = nil
 	} else if err != nil {
 		err = fmt.Errorf("%w: %s", errUnknown, dsh.ErrLost.Error())
 	}

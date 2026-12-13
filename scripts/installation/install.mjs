@@ -16,6 +16,9 @@ FRIGATE_DSH_V2_ALLOW=debug
 # FRIGATE_ADMIN_PASSWORD=
 # 允许的工作区须与安装目录分开，多个绝对路径以逗号分隔。
 # FRIGATE_DSH_ROOTS=
+# 可选。为 Agent 启用 Codex CLI，程序须位于所有工作区之外。
+# FRIGATE_CODEX_BIN=/opt/codex/bin/codex
+# FRIGATE_CODEX_RELEASE=0.177.1
 # 模型、工作区验证完成后，可将上方授权改为 debug,work。
 `
 

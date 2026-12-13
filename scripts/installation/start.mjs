@@ -78,7 +78,7 @@ function validatePaths(prefix, env) {
   const home = realPath('FRIGATE_DSH_HOME', env.FRIGATE_DSH_HOME, 'private')
   env.FRIGATE_DSH_HOME = home
   const protectedPaths = [env.FRIGATE_DSH_V2_LAUNCHER]
-  for (const key of ['FRIGATE_RESOURCES', 'FRIGATE_DSH_RESOURCES', 'FRIGATE_CREDENTIAL_DIR']) {
+  for (const key of ['FRIGATE_RESOURCES', 'FRIGATE_DSH_RESOURCES', 'FRIGATE_CREDENTIAL_DIR', 'FRIGATE_CODEX_BIN']) {
     if (!env[key]) continue
     env[key] = realPath(key, env[key], key === 'FRIGATE_CREDENTIAL_DIR' ? 'private' : 'file')
     protectedPaths.push(env[key])

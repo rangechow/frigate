@@ -139,7 +139,7 @@ function EnvironmentFields({catalog,item}:{catalog:Catalog;item?:Environment}){
     <div key={kind}>
       {remote&&<>
         <Field label="远程工作区引用"><input name="workspace_ref" required defaultValue={preserved?.workspace_ref} placeholder="已登记的 dsh-remote 工作区"/></Field>
-        <Field label="宿主机映射目录"><input name="cwd" list="allowed-roots" required defaultValue={preserved?.cwd} placeholder="DSH 实际打开的本地工作区"/></Field>
+        <Field label="宿主机映射目录"><input name="cwd" list="allowed-roots" required defaultValue={preserved?.cwd} placeholder="运行时实际打开的本地工作区"/></Field>
       </>}
       <datalist id="allowed-roots">{roots.map(root=><option value={root} key={root}/>)}</datalist>
       <Field label={remote?"远程根目录":"允许的根目录"}><input name="root" required list={remote?undefined:"allowed-roots"} defaultValue={preserved?.root??(!remote?roots[0]:"")}/></Field>

@@ -92,9 +92,10 @@ test('workspace checks resolve aliases and reject program, home, mapping, and cr
   for (const dir of ['/', root, alias, home, join(options.prefix, 'etc'), 'relative', join(root, 'missing')]) {
     assert.throws(() => useRoot(dir), /FRIGATE_DSH_ROOTS/)
   }
-  for (const key of ['FRIGATE_CREDENTIAL_DIR', 'FRIGATE_DSH_HOME', 'FRIGATE_RESOURCES', 'FRIGATE_DSH_RESOURCES']) {
-    assert.throws(() => useRoot(workspace, { [key]: key.endsWith('RESOURCES') ? mapping : workspace }), /重叠/)
+  for (const key of ['FRIGATE_CREDENTIAL_DIR', 'FRIGATE_DSH_HOME', 'FRIGATE_RESOURCES', 'FRIGATE_DSH_RESOURCES', 'FRIGATE_CODEX_BIN']) {
+    assert.throws(() => useRoot(workspace, { [key]: key.endsWith('RESOURCES') || key==='FRIGATE_CODEX_BIN' ? mapping : workspace }), /重叠/)
   }
+  assert.equal(useRoot(workspace, { FRIGATE_CODEX_BIN: process.execPath }).FRIGATE_CODEX_BIN, realpathSync.native(process.execPath))
   const mirror = join(home, 'remote-workspaces/fixture/project')
   mkdirSync(mirror, { recursive: true })
   const remote = { FRIGATE_DSH_RESOURCES: mapping }

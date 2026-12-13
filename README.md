@@ -95,12 +95,12 @@ curl --request POST "$WEBHOOK_URL" --data-binary 'ERROR 订单服务连接超时
 
 ## 🔌 接入真实模型
 
-推荐使用 Frigate 内置的 Runtime。它通过 v2 协议接收任务，调用 DeepSeek Harness（DSH）在本地目录或已登记的远程工作区执行。项目已锁定 DSH SDK 和 `dsh-remote` 的版本，无需全局安装 `dsh`。
+Frigate 内置 Runtime 通过 v2 协议接收任务，默认使用 DeepSeek Harness（DSH），也支持[按 Agent 选用 Codex CLI](docs/codex.md)。两种引擎可以在同一 Team 分工，共用已登记的本地或远程工作区。项目已锁定 DSH SDK 和 `dsh-remote` 的版本，无需全局安装 `dsh`。
 
 在 Unix 系统上准备 Go 1.22+、Node.js 24.9+、npm 和专用 PostgreSQL 数据库。Frigate 启动时自动建表，同一数据库只运行一个调度进程。
 
 1. 按[部署指南](docs/dsh-settings.md)构建前端和 Runtime，配置数据库、独立管理员密码、模型凭据和工作目录，启动服务。
-2. 完成首次初始化后，以个人管理员身份登录，进入 **Settings** 中的 **DSH Runtime** 检查运行环境。依次配置凭据、提供方、模型和执行环境，测试连接并设置默认值。
+2. 完成首次初始化后，以个人管理员身份登录，进入 **Settings** 中的 **DSH Runtime**（启用 Codex 后为 **运行时**）检查运行环境。依次配置凭据、提供方、模型和执行环境，测试连接并设置默认值。
 3. 在 **Agents** 中测试草稿，核对工作目录、工具权限和会话续接后发布。
 4. 部署指南中的 `FRIGATE_DSH_V2_ALLOW=debug` 仅开放调试。要向所有 Agent 和团队派发正式工作，将其改为 `FRIGATE_DSH_V2_ALLOW=debug,work` 并重启服务。
 
@@ -113,6 +113,7 @@ curl --request POST "$WEBHOOK_URL" --data-binary 'ERROR 订单服务连接超时
 | `FRIGATE_PASSWORD` / `FRIGATE_ADMIN_PASSWORD` | 共享入口密码与首次初始化所用的独立管理员密码，两者须不同。监听非回环地址时必须设置共享密码，并在部署入口启用 HTTPS。 |
 | `FRIGATE_DSH_HOME` / `FRIGATE_DSH_ROOTS` | DSH 专用配置目录与允许访问的工作根目录。多个根目录用逗号分隔。 |
 | `FRIGATE_DSH_V2_LAUNCHER` / `FRIGATE_DSH_V2_ARGS` | Node.js 可执行文件与 JSON 参数数组，参数中指定 `runtime/dist/index.js` 的绝对路径。 |
+| `FRIGATE_CODEX_BIN` / `FRIGATE_CODEX_RELEASE` | 可选的 Codex CLI 绝对路径和部署版本标记。启用后按 [Codex 指南](docs/codex.md)配置 Responses API。 |
 | `FRIGATE_RESOURCES` / `FRIGATE_DSH_RESOURCES` | 工作台中的资源目录与执行端的[资源映射文件](runtime/README.md)。 |
 | `FRIGATE_CONCURRENCY` | 服务端并发上限，默认 4。 |
 | `FRIGATE_LOG_RETENTION_DAYS` / `FRIGATE_DEBUG_RETENTION_DAYS` | 正式执行日志与调试记录的保留天数，默认均为 0，关闭自动清理。 |
@@ -151,6 +152,7 @@ node scripts/verify-local.mjs
 node scripts/verify-webhook.mjs
 ```
 
+- **Codex 与混合团队验收**先设置 `export FRIGATE_CODEX_BIN="$(command -v codex)"`，再运行 `npm --prefix runtime test` 和 `node scripts/verify-local.mjs --codex`。后者使用临时内存服务、真实 Codex 和 DSH 进程、本机模拟模型。详见[验证说明](docs/codex.md#验证)。
 - **人员权限验收**先构建前后端，再运行 `node scripts/viewer-smoke.cjs`。使用两个独立浏览器会话检查开放模式、首次开启、匿名浏览、开发者激活、降级、停用和再次开启。需要 Playwright 和 Chromium，可设置 `PLAYWRIGHT` 和 `CHROME` 指定路径。
 - **Webhook 负载验收**会启动本机测试进程，使用测试执行器在 60 秒内接收 6,000 条请求，核对 5,700 条过滤记录和 300 条独立 Work。默认使用内存，设置 `FRIGATE_TEST_DATABASE_URL` 时会向该库写入数据，请使用独立的可丢弃空库。
 - **PostgreSQL 测试**会写入数据。要启用这些测试，运行 `go test` 前将 `FRIGATE_TEST_DATABASE_URL` 指向可丢弃的空库。

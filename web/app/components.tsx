@@ -7,7 +7,7 @@ import { Avatar, Badge, EmptyIcon } from "./visuals";
 export { Avatar, Badge } from "./visuals";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Preview, TargetScope, useAccess } from "./data";
+import { api, engineName, Preview, TargetScope, useAccess } from "./data";
 
 export type Go = (path: string)=>void;
 export const developerRequired="需要开发者或管理员权限";
@@ -132,7 +132,7 @@ function ScopePreview({target}:{target:TargetScope}){
   return <div className="target-scope">
     {target.environment_ref&&<div>{source&&source+" · "}{target.environment_ref} {target.access==="read"?"只读":target.access==="write"?"读写":""}</div>}
     {target.directory&&<div>{target.directory}</div>}
-    {target.model_ref&&<div>模型 · {target.model_ref}</div>}
+    {target.model_ref&&<div>{engineName(target.engine)} · {target.model_ref}</div>}
   </div>;
 }
 export function PreviewTargets({preview,selected,suppress,onSuppress,onSelect}:{preview?:Preview;selected?:Record<string,string>;suppress?:string[];onSuppress?:(value:string[])=>void;onSelect?:(id:string,context:string)=>void}){

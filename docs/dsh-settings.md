@@ -1,5 +1,7 @@
 # Frigate 的 DSH 设置与鉴权运维指南
 
+如需在同一工作台使用两种执行引擎，请同时阅读 [Codex CLI 接入指南](codex.md)。启用后 Settings 的「DSH Runtime」标签显示为「运行时」，可以分别检查两种引擎。
+
 本文对应 [设置服务](../internal/frigate/settings.go)、[鉴权](../internal/frigate/auth.go)、[凭据存储](../internal/frigate/credentials.go)和 [Runtime](../runtime/src/run.ts)。产品目标和验收场景见[集成方案](dsh-integration.md)。已有 v1 部署可继续使用[原启动器](dsh-launcher.md)。
 
 ## 1　从空配置启动

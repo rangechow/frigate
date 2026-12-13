@@ -1,7 +1,8 @@
-import type { OptionsSchema } from "./data";
+import type { Engine, OptionsSchema } from "./data";
 
 export type Check = {
   id:string;
+  engine?:Engine;
   status:"pending"|"running"|"passed"|"failed"|"stale";
   checked_at?:string;
   message?:string;
@@ -10,7 +11,10 @@ export type Check = {
   capabilities?:string[];
 };
 
-export type RuntimeSettings = {
+type Checks={last_check?:Check;codex_last_check?:Check};
+export const checkFor=(item:Checks,engine:Engine)=>engine==="codex"?item.codex_last_check:item.last_check;
+
+export type RuntimeSettings = Checks & {
   revision:number;
   protocol:number;
   profile_ref:string;
@@ -25,15 +29,13 @@ export type RuntimeSettings = {
   credential_sources?:{source:"environment"|"dsh";source_ref:string}[];
   endpoints?:string[];
   roots?:string[];
-  last_check?:Check;
 };
 
-type Entry = {
+type Entry = Checks & {
   ref:string;
   name:string;
   revision:number;
   enabled:boolean;
-  last_check?:Check;
 };
 export type Provider = Entry & {
   endpoint:string;

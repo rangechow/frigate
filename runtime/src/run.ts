@@ -52,7 +52,7 @@ export function prompt(plan: Plan) {
     JSON.stringify(context)
 }
 
-function allowed(plan: Plan, exec: boolean, provisioned: ReturnType<typeof provision>) {
+function allowed(plan: Plan, exec: boolean, provisioned: ReturnType<typeof provision>, toolsOnly: boolean) {
   if (plan.purpose === 'check') return plan.environment?.kind === 'remote' ? ['rw_stat'] : []
   const remote = plan.environment.kind === 'remote'
   const tools = remote ? ['rw_list_dir', 'rw_stat', 'rw_read_file', 'rw_search'] : ['read']
@@ -60,8 +60,11 @@ function allowed(plan: Plan, exec: boolean, provisioned: ReturnType<typeof provi
     tools.push(...(remote ? ['rw_write_file', 'rw_edit', 'rw_append', 'rw_mkdir'] : ['write', 'edit']))
     if (remote && exec) tools.push('rw_exec')
   }
-  if (provisioned.skills.length) tools.push('skill')
-  return [...tools, 'ask_user_question', ...provisioned.tools]
+  if (!toolsOnly) {
+    if (provisioned.skills.length) tools.push('skill')
+    tools.push('ask_user_question')
+  }
+  return [...tools, ...provisioned.tools]
 }
 
 function rootFor(plan: Plan, home: string, temp: string) {
@@ -169,39 +172,49 @@ class Turn {
   }
 }
 
-export async function run(plan: Plan, channel: Channel, check?: string): Promise<Result> {
+// Both inference and a standalone tool host use the same workspace checks,
+// permission policy, approved plugins, model isolation and SDK lifecycle.
+export async function openHarness(plan: Plan, channel: Channel, mode: { check?: string } | { toolsOnly: true }) {
   installed()
   const home = managedHome()
-  if (check === 'cleanup') {
-    requireValue(plan.purpose === 'debug')
-    debugRoot(home, plan.debug_session_id, true)
-    return { type: 'completed' }
-  }
+  const toolsOnly = 'toolsOnly' in mode
+  const check = toolsOnly ? undefined : mode.check
   if (check) {
     requireValue(['runtime','model','environment'].includes(check))
     plan = { purpose: 'check', runtime: plan.runtime, environment: plan.environment }
   }
+  if (toolsOnly) {
+    const config = plan.purpose === 'check' ? {} : { mcp: plan.config?.mcp, memory: plan.config?.memory }
+    plan = { purpose: plan.purpose, runtime: plan.runtime, environment: plan.environment, config }
+  }
   const selected = profile(home, plan.runtime?.profile)
   const resources = catalog()
-  const inspection = check === 'runtime' || check === 'environment'
+  const inspection = toolsOnly || check === 'runtime' || check === 'environment'
   const { key, route, patch } = modelRoute(inspection ? undefined : plan.runtime.model)
   const useWorkspace = !check || check === 'environment'
   const temp = mkdtempSync(join(home, 'frigate-launch-'))
   let ipc: Awaited<ReturnType<typeof bridge>> | undefined
   let client: HarnessClient | undefined
-  let turn: Turn | undefined
+  async function close() {
+    try { await client?.close() }
+    catch { throw new Fault('capability_unavailable', 'DSH 初始化后未正常退出') }
+    finally {
+      ipc?.close()
+      rmSync(temp, { recursive: true, force: true })
+    }
+  }
   try {
     const { cwd, exec } = useWorkspace ? await workspace(home, plan.environment, resources) : { cwd: temp, exec: false }
     const remote = useWorkspace && plan.environment.kind === 'remote'
     const provisioned = provision(plan, resources)
-    const root = rootFor(plan, home, temp)
+    const root = toolsOnly ? temp : rootFor(plan, home, temp)
     const resumed = plan.session?.mode === 'resume'
     const session = resumed ? plan.session?.id : 'session-' + randomUUID()
     requireValue(session && /^session-[a-f0-9-]{36}$/.test(session))
     ipc = await bridge(channel, {
-      key, session, work: plan.purpose === 'work', leader: !!(plan.leader || plan.agent?.leader),
-      tools: allowed(plan, exec, provisioned), skills: provisioned.skills, remote,
-      directory: remote ? plan.environment.directory : cwd,
+      key, session, toolsOnly, work: !toolsOnly && plan.purpose === 'work', leader: !!(plan.leader || plan.agent?.leader),
+      tools: allowed(plan, exec, provisioned, toolsOnly), skills: provisioned.skills, remote,
+      directory: remote ? plan.environment.directory : cwd, environmentRef: plan.environment?.ref,
     })
     const persona = [plan.config?.instructions, plan.collaboration_protocol].filter(Boolean).join('\n\n')
     const plugins = [...provisioned.mcp]
@@ -226,7 +239,7 @@ export async function run(plan: Plan, channel: Channel, check?: string): Promise
     client = new HarnessClient({
       dshHome: home, processCwd: temp, profile: selected, patches: [file], env,
       onUserQuestion: async (request, { signal }) => {
-        if (check || request.sessionId !== session) return { cancelled: true }
+        if (toolsOnly || check || request.sessionId !== session) return { cancelled: true }
         // Permission requests must not be answered by a user who can only
         // answer ordinary questions. Never authorize a persistent grant.
         if (request.questions.some(q => q.intent?.kind === 'approval')) {
@@ -245,7 +258,7 @@ export async function run(plan: Plan, channel: Channel, check?: string): Promise
     })
     client.start()
     client.onRequest(async (method, params) => {
-      if (check || method !== 'approval/request' || params.sessionId !== session) return { outcome: 'rejected' }
+      if (toolsOnly || check || method !== 'approval/request' || params.sessionId !== session) return { outcome: 'rejected' }
       const frame = await channel.request('interaction', { kind: 'approval', payload: {
         tool_name: params.toolName, call_id: params.callId, reason: params.reason, environment_ref: plan.environment.ref
       } })
@@ -266,6 +279,23 @@ export async function run(plan: Plan, channel: Channel, check?: string): Promise
     requireValue(evidence.session === session && evidence.provider === route.provider && evidence.model === route.model,
       'capability_unavailable', '实际模型或会话与执行计划不匹配')
     validateSource(key, evidence)
+    return { client, ipc, evidence, route, inspection, session, resumed, provisioned, close }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
+
+export async function run(plan: Plan, channel: Channel, check?: string): Promise<Result> {
+  if (check === 'cleanup') {
+    installed()
+    requireValue(plan.purpose === 'debug')
+    debugRoot(managedHome(), plan.debug_session_id, true)
+    return { type: 'completed' }
+  }
+  const { client, inspection, session, resumed, route, provisioned, close } = await openHarness(plan, channel, { check })
+  let turn: Turn | undefined
+  try {
     if (inspection) return { type: 'completed' }
     channel.emit('session', { session_id: session, resumed, model: route.model, environment_ref: plan.environment?.ref,
       directory: plan.environment?.directory })
@@ -278,14 +308,11 @@ export async function run(plan: Plan, channel: Channel, check?: string): Promise
     throw error
   } finally {
     try {
-      await client?.close()
-    } catch {
+      await close()
+    } catch (error) {
       // A cleanup error must never turn lost evidence into a retryable failure.
       if (turn?.submitted) return { type: 'observation', state: 'unknown', code: 'execution_state_unknown', error: 'DSH 进程未确认退出' }
-      throw new Fault('capability_unavailable', 'DSH 初始化后未正常退出')
-    } finally {
-      ipc?.close()
-      rmSync(temp, { recursive: true, force: true })
+      throw error
     }
   }
 }

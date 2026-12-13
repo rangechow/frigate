@@ -6,17 +6,18 @@ import {
   LockKeyhole, LogIn, Pencil, Plus, RefreshCw, Save, Server, ServerCog, UsersRound, Trash2,
 } from "lucide-react";
 import { Banner, Badge, Empty, Field, Header, Section, Spin, useSave } from "./components";
-import { api, date, type Operator, refreshIdentity, useData, useOperator, usePage } from "./data";
+import { api, date, type Engine, engineName, type Operator, refreshIdentity, useData, useOperator, usePage } from "./data";
+import { EngineSelect } from "./resources";
 import { People } from "./people";
 import {
   type Catalog, type Check, type Credential, type EditTarget, type Environment, type Model, type Provider, type RuntimeSettings,
-  checkNames, checking, entityPath, purposes, sourceNames,
+  checkFor, checkNames, checking, entityPath, purposes, sourceNames,
 } from "./settings-data";
 import { SettingsEditor } from "./settings-editor";
 import { RuntimeMetrics, SessionCleanup, UnconfirmedRuns } from "./recovery";
 
-export const settingsTabs=[
-  {key:"runtime",label:"DSH Runtime",icon:ServerCog},
+export const settingsTabs=(operator?:Operator)=>[
+  {key:"runtime",label:operator?.protocol===2&&operator.codex_enabled?"运行时":"DSH Runtime",icon:ServerCog},
   {key:"models",label:"模型",icon:Cpu},
   {key:"environments",label:"执行环境",icon:Server},
   {key:"credentials",label:"凭据",icon:KeyRound},
@@ -49,16 +50,20 @@ function Login({operator}:{operator:Operator}){
 
 export function Settings({page}:{page?:string}){
   const me=useOperator();
+  const [selected,setSelected]=useState<Engine>("dsh");
   if(me.isPending)return <Spin/>;
   if(me.isError)return <Banner text={me.error.message}/>;
   const operator=me.data;
   const legacy=operator.mode==="legacy";
-  const tabs=settingsTabs.filter(t=>{
+  const tabs=settingsTabs(operator).filter(t=>{
     if(t.key==="people")return legacy||operator.can_manage;
     if(t.key==="credentials")return operator.can_manage;
     return operator.can_manage||!legacy||t.key==="runtime";
   });
   const tab=tabs.find(t=>t.key===page)??tabs[0];
+  const codex=operator.protocol===2&&!!operator.codex_enabled;
+  const engine=codex?selected:"dsh";
+  const showEngine=codex&&["runtime","models","environments"].includes(tab.key);
   return <div className="settings-view">
     <Header title="Settings" description={operator.can_manage?"工作空间的运行配置与人员权限":"浏览工作空间的运行环境与可用资源"}/>
     <nav className="settings-tabs" aria-label="设置分类">
@@ -66,20 +71,25 @@ export function Settings({page}:{page?:string}){
         <Icon size={16}/>{label}
       </a>)}
     </nav>
+    {showEngine&&<div className="toolbar">
+      <label className="inline">检查引擎 <EngineSelect label="检查引擎" value={engine} change={setSelected} enabled/></label>
+      <small>切换后显示该引擎的检查结果。Agent 的执行引擎在草稿中设置。</small>
+    </div>}
     {tab.key==="people"?<People operator={operator}/>:
-      operator.can_manage?<SettingsContent key={tab.key} page={tab.key}/>:
-      !legacy?<SettingsSummary page={tab.key}/>:
+      operator.can_manage?<SettingsContent key={tab.key} page={tab.key} engine={engine}/>:
+      !legacy?<SettingsSummary page={tab.key} engine={engine}/>:
       operator.can_resolve?<UnconfirmedRuns/>:<Login operator={operator}/>}
   </div>;
 }
 
 // Summary data has a separate projection. Never request credentials, secret
 // sources, management-only resource metadata or health checks for a viewer.
-function SettingsSummary({page}:{page:string}){
+function SettingsSummary({page,engine}:{page:string;engine:Engine}){
   const summary=useData<Omit<Catalog,"credentials">>("/settings/summary");
   if(summary.isError)return <Banner text={summary.error.message}/>;
   if(!summary.data)return <Spin/>;
   const {runtime,models=[],providers=[],environments=[]}=summary.data;
+  const last=checkFor(runtime,engine);
   const entries=(title:string,rows:(Environment|Provider|Model)[],defaultRef?:string)=><Section title={title} count={rows.length}>
     {!rows.length&&<Empty title={"暂无"+title}/>}
     {rows.map(item=><div key={item.ref} className="setting-entry">
@@ -90,7 +100,7 @@ function SettingsSummary({page}:{page:string}){
       </div>
       <div className="row-line">
         <Badge tone={item.enabled?"published":"archived"}>{item.enabled?"已启用":"已停用"}</Badge>
-        {item.last_check?.status&&<small>{checkNames[item.last_check.status]}</small>}
+        {checkFor(item,engine)?.status&&<small>{checkNames[checkFor(item,engine)!.status]}</small>}
       </div>
     </div>)}
   </Section>;
@@ -98,16 +108,16 @@ function SettingsSummary({page}:{page:string}){
   if(page==="environments")return entries("执行环境",environments,runtime.default_environment_ref);
   return <Section title="运行时概览" action={<Badge>只读</Badge>}>
     <div className="property"><span>启动器协议</span>v{runtime.protocol}</div>
-    <div className="property"><span>运行时检查</span>{runtime.last_check?.status?checkNames[runtime.last_check.status]:"未检查"}</div>
+    <div className="property"><span>运行时检查</span>{last?.status?checkNames[last.status]:"未检查"}</div>
     {runtime.concurrency>0&&<div className="property"><span>并发上限</span>{runtime.concurrency}</div>}
     {runtime.timeout_seconds>0&&<div className="property"><span>执行时限</span>{runtime.timeout_seconds} 秒</div>}
     <div className="property"><span>可用模型</span><a href="#/settings/models">{models.filter(m=>m.enabled).length} 个</a></div>
     <div className="property"><span>执行环境</span><a href="#/settings/environments">{environments.filter(e=>e.enabled).length} 个</a></div>
-    {!!runtime.last_check?.capabilities?.length&&<div className="tags">{runtime.last_check.capabilities.map(k=><Badge key={k}>{k}</Badge>)}</div>}
+    {!!last?.capabilities?.length&&<div className="tags">{last.capabilities.map(k=><Badge key={k}>{k}</Badge>)}</div>}
   </Section>;
 }
 type PageProps={catalog:Catalog;edit:(target:EditTarget)=>void};
-function SettingsContent({page}:{page:string}){
+function SettingsContent({page,engine}:{page:string;engine:Engine}){
   const runtime=useData<RuntimeSettings>("/settings/runtime");
   const models=usePage<Model>("/settings/models");
   const providers=usePage<Provider>("/settings/providers");
@@ -122,16 +132,16 @@ function SettingsContent({page}:{page:string}){
   const catalog={runtime:runtime.data,models:models.data,providers:providers.data,environments:environments.data,credentials:credentials.data};
   return <>
     {feedback&&<div role="status" className="notice">{feedback}</div>}
-    {page==="runtime"?<RuntimePage catalog={catalog}/>:
-      page==="models"?<ModelsPage catalog={catalog} edit={openEditor}/>:
-      page==="environments"?<EnvironmentsPage catalog={catalog} edit={openEditor}/>:
+    {page==="runtime"?<RuntimePage catalog={catalog} engine={engine}/>:
+      page==="models"?<ModelsPage catalog={catalog} engine={engine} edit={openEditor}/>:
+      page==="environments"?<EnvironmentsPage catalog={catalog} engine={engine} edit={openEditor}/>:
       <CredentialsPage catalog={catalog} edit={openEditor}/>}
     {target&&<SettingsEditor key={target.kind} target={target} catalog={catalog} close={()=>edit(undefined)}
       saved={name=>setFeedback("已保存 "+name)} rotate={item=>edit({kind:"rotate",item})}/>}
   </>;
 }
 
-function CheckControl({path,label,last,confirmation,disabled}:{path:string;label:string;last?:Check;confirmation?:string;disabled?:boolean}){
+function CheckControl({path,label,last,engine,confirmation,disabled}:{path:string;label:string;last?:Check;engine:Engine;confirmation?:string;disabled?:boolean}){
   const {save,error,pending}=useSave();
   const client=useQueryClient();
   const [requested,setRequested]=useState("");
@@ -152,7 +162,7 @@ function CheckControl({path,label,last,confirmation,disabled}:{path:string;label
       {check?.checked_at&&<small>{date(check.checked_at)}</small>}
       <button type="button" onClick={async()=>{
         if(confirmation&&!window.confirm(confirmation))return;
-        const r=await save<{check_id:string}>(path+"/check","POST");
+        const r=await save<{check_id:string}>(path+"/check","POST",engine==="codex"?{engine}:undefined);
         if(r)setRequested(r.check_id);
       }} disabled={pending||checking(check)||disabled}><RefreshCw size={13}/>{label}</button>
     </div>
@@ -164,8 +174,12 @@ function CheckControl({path,label,last,confirmation,disabled}:{path:string;label
   </div>;
 }
 
-function RuntimePage({catalog}:{catalog:Catalog}){
+const codexCredential=(c:Credential)=>c.source!=="dsh"&&!!c.endpoint&&!/^https:\/\/api\.deepseek\.com\/*$/i.test(c.endpoint);
+
+function RuntimePage({catalog,engine}:{catalog:Catalog;engine:Engine}){
+  const operator=useOperator().data;
   const r=catalog.runtime;
+  const last=checkFor(r,engine);
   const {models,environments,credentials,providers}=catalog;
   const {save,pending,error}=useSave();
   const [saved,setSaved]=useState(false);
@@ -173,11 +187,11 @@ function RuntimePage({catalog}:{catalog:Catalog}){
   const v=draft??r;
   const change=(patch:Partial<RuntimeSettings>)=>{setDraft({...v,...patch});setSaved(false);};
   const stale=draft&&draft.revision!==r.revision;
-  const readyCredentials=credentials.filter(c=>c.purpose==="model"&&c.configured&&c.enabled);
-  const modelReady=models.some(m=>m.enabled&&m.last_check?.status==="passed");
-  const environmentReady=environments.some(e=>e.enabled&&e.last_check?.status==="passed");
+  const readyCredentials=credentials.filter(c=>c.purpose==="model"&&c.configured&&c.enabled&&(engine!=="codex"||codexCredential(c)));
+  const modelReady=models.some(m=>m.enabled&&checkFor(m,engine)?.status==="passed");
+  const environmentReady=environments.some(e=>e.enabled&&checkFor(e,engine)?.status==="passed");
   const steps=[
-    {label:"检查运行时",detail:r.last_check?checkNames[r.last_check.status]:"确认版本和可用插件",link:"#runtime-check",done:r.last_check?.status==="passed"},
+    {label:"检查运行时",detail:last?checkNames[last.status]:"确认版本和可用插件",link:"#runtime-check",done:last?.status==="passed"},
     {label:"配置模型凭据",detail:readyCredentials.length?readyCredentials.length+" 份凭据可用":"关联已有授权或设置新密钥",link:"#/settings/credentials",done:!!readyCredentials.length},
     {label:"设置模型",detail:modelReady?"连接测试通过":models.some(m=>m.enabled)?"已登记模型，请测试连接":providers.some(p=>p.enabled)?"添加受支持的模型":"先登记提供方，再添加模型",link:"#/settings/models",done:modelReady},
     {label:"绑定工作区",detail:environmentReady?"工作区绑定已核对":environments.some(e=>e.enabled)?"已登记环境，请检查绑定":"可选择本地或远端目录",link:"#/settings/environments",done:environmentReady},
@@ -186,10 +200,11 @@ function RuntimePage({catalog}:{catalog:Catalog}){
     <div className="stack">
       <Section title="运行时检查" className="runtime-check">
         <div className="row-line"><span className="settings-symbol"><Activity size={19}/></span>
-          <div className="grow"><b>{r.profile_ref||"默认 Profile"}</b><p className="muted">启动器协议 v{r.protocol} · 配置 r{r.revision}</p></div>
+          <div className="grow"><b>{engine==="codex"?"Codex":"DSH · "+(r.profile_ref||"默认 Profile")}</b><p className="muted">启动器协议 v{r.protocol} · 配置 r{r.revision}</p></div>
         </div>
-        <CheckControl path="/settings/runtime" label="检查运行环境" last={r.last_check}/>
+        <CheckControl key={engine} engine={engine} path="/settings/runtime" label="检查运行环境" last={last}/>
         <p className="muted">只读取版本和能力，不会请求模型或在远端执行任务。</p>
+        {r.protocol===2&&!operator?.codex_enabled&&<p className="muted">Codex 尚未启用。请在部署环境中设置 FRIGATE_CODEX_BIN 后重启服务。</p>}
       </Section>
       <Section title="执行默认值">
         <form onSubmit={async e=>{
@@ -198,7 +213,7 @@ function RuntimePage({catalog}:{catalog:Catalog}){
             default_environment_ref:v.default_environment_ref,concurrency:v.concurrency,timeout_seconds:v.timeout_seconds};
           if(await save("/settings/runtime","PUT",body)){setDraft(undefined);setSaved(true);}
         }}>
-          <Field label="运行配置（Profile）"><select value={v.profile_ref} onChange={e=>change({profile_ref:e.target.value})}>
+          <Field label={r.protocol===2?"DSH 运行配置（Profile）":"运行配置（Profile）"}><select value={v.profile_ref} onChange={e=>change({profile_ref:e.target.value})}>
             {[...new Set([r.profile_ref,...r.profiles??[]])].map(name=><option key={name} value={name}>{name||"部署默认配置"}</option>)}
           </select></Field>
           <div className="two">
@@ -255,10 +270,16 @@ function Name({item,isDefault}:{item:{name:string;ref:string;enabled:boolean;rev
     <small>{item.ref} · r{item.revision}</small>
   </div>;
 }
-function ModelsPage({catalog,edit}:PageProps){
+function ModelsPage({catalog,edit,engine}:PageProps&{engine:Engine}){
   const {runtime,models,providers,credentials}=catalog;
+  const codex=engine==="codex";
+  const compatible=(item:Model)=>{
+    const provider=providers.find(p=>p.ref===item.provider_ref);
+    return credentials.some(c=>c.ref===provider?.credential_ref&&codexCredential(c));
+  };
   return <div className="stack">
     <Section title="模型提供方" count={providers.length} action={<button onClick={()=>edit({kind:"providers"})}><Plus size={15}/>添加提供方</button>}>
+      {codex&&<p className="muted">Codex 需要支持 Responses API 的自定义服务地址，模型凭据须来自部署环境或由 Frigate 管理。</p>}
       {!providers.length&&<Empty title="尚未添加提供方" detail="先绑定模型凭据，再将提供方关联到授权地址。"/>}
       {!credentials.some(c=>c.configured&&c.enabled&&c.purpose==="model")&&<a href="#/settings/credentials" className="inline-link"><KeyRound size={15}/>前往配置凭据</a>}
       {providers.map(item=><div className="setting-entry" key={item.ref}>
@@ -274,14 +295,15 @@ function ModelsPage({catalog,edit}:PageProps){
           <p>{providers.find(p=>p.ref===item.provider_ref)?.name??item.provider_ref} · {item.model_id}</p>
           {item.options_schema?.reasoning_effort?.enum&&<small>推理强度 {item.options_schema.reasoning_effort.enum.join(" / ")}</small>}
         </div>
-        <CheckControl path={entityPath("models",item.ref)} last={item.last_check} label="测试连接" disabled={!item.enabled}
-          confirmation={"将向 "+item.name+" 发送固定短消息。不会使用工具，但可能产生模型费用。继续测试？"}/>
+        {codex&&!compatible(item)?<small>此服务地址或凭据来源不支持 Codex。</small>:
+          <CheckControl key={engine} engine={engine} path={entityPath("models",item.ref)} last={checkFor(item,engine)} label="测试连接" disabled={!item.enabled}
+            confirmation={"将使用 "+engineName(engine)+" 向 "+item.name+" 发送固定短消息。不会使用工具，但可能产生模型费用。继续测试？"}/>}
         <button onClick={()=>edit({kind:"models",item})}><Pencil size={13}/>编辑</button>
       </div>)}
     </Section>
   </div>;
 }
-function EnvironmentsPage({catalog,edit}:PageProps){
+function EnvironmentsPage({catalog,edit,engine}:PageProps&{engine:Engine}){
   return <Section title="执行环境" count={catalog.environments.length} action={<button onClick={()=>edit({kind:"environments"})}><Plus size={15}/>添加环境</button>}>
     <p className="muted">每个环境关联一个受管工作区。检查结果只代表最近一次绑定核对。</p>
     {!catalog.environments.length&&<Empty title="暂无执行环境" detail="从本地目录开始，或关联已有 dsh-remote 工作区。"/>}
@@ -293,7 +315,7 @@ function EnvironmentsPage({catalog,edit}:PageProps){
           <p className="inline"><Icon size={14}/>{item.kind==="remote"?item.workspace_ref:"本地"} · {item.default_directory||item.root}</p>
           <small>{item.access==="read"?"只读":"读写"} · 并发 {item.capacity} · {item.scope==="admin"?"仅管理员":"工作空间成员"}</small>
         </div>
-        <CheckControl path={entityPath("environments",item.ref)} last={item.last_check} label="检查绑定" disabled={!item.enabled}/>
+        <CheckControl key={engine} engine={engine} path={entityPath("environments",item.ref)} last={checkFor(item,engine)} label="检查绑定" disabled={!item.enabled}/>
         <button onClick={()=>edit({kind:"environments",item})}><Pencil size={13}/>编辑</button>
       </div>;
     })}

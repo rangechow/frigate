@@ -81,6 +81,34 @@ func (d *Deployment) allowedDir(dir string) (string, error) {
 	return "", invalid("directory_not_allowed", "工作区未在部署允许的根目录内")
 }
 
+// Check the target and the path used to reach it. A symlink inside a
+// writable root can be replaced even if it currently points outside.
+// Missing installations are reported by the Runtime check, so repeat this
+// check before launch and only pass the resolved target to the launcher.
+func (d *Deployment) codexPath(bin string) (string, error) {
+	if !filepath.IsAbs(bin) || strings.ContainsAny(bin, "\r\n") {
+		return "", fmt.Errorf("FRIGATE_CODEX_BIN requires an absolute executable path")
+	}
+	target := bin
+	for path := bin; ; path = filepath.Dir(path) {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("cannot resolve FRIGATE_CODEX_BIN: %w", err)
+		}
+		if path == bin && err == nil {
+			target = real
+		}
+		for _, root := range d.Roots {
+			if containsPath(root, path) || err == nil && containsPath(root, real) {
+				return "", fmt.Errorf("FRIGATE_CODEX_BIN must be outside all FRIGATE_DSH_ROOTS")
+			}
+		}
+		if path == filepath.Dir(path) {
+			return target, nil
+		}
+	}
+}
+
 func validEndpoint(v string) bool {
 	u, err := url.Parse(v)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
@@ -155,6 +183,17 @@ func (s *Server) ConfigureSettings() error {
 			return fmt.Errorf("FRIGATE_DSH_ROOTS requires existing, non-root absolute paths")
 		}
 		d.Roots[i] = real
+	}
+	if bin := os.Getenv("FRIGATE_CODEX_BIN"); bin != "" && d.Protocol == 2 {
+		// Codex uses the built-in profile for its restricted tool host.
+		if !slices.Contains(d.Profiles, "frigate") {
+			return fmt.Errorf("FRIGATE_DSH_PROFILES must include frigate when FRIGATE_CODEX_BIN is enabled")
+		}
+		d.codexBin, err = d.codexPath(bin)
+		if err != nil {
+			return err
+		}
+		d.codexFingerprint = digest([]string{bin, d.codexBin, os.Getenv("FRIGATE_CODEX_RELEASE")})
 	}
 	if err := d.configureVault(); err != nil {
 		return err

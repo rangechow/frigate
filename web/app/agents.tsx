@@ -7,10 +7,10 @@ import {
 import { ArchiveFilter, Authors, Back, FilterSelect, ReadOnlyNotice, SearchBox, WriteButton } from "./components";
 import { AgentInspector } from "./agent-inspector";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Agent, api, date, Debug, Draft, emptySpec, query, Resource, ResourceBinding, Run, Spec, Team, useAccess, useData, useFilterState, useOperator, usePage, Version } from "./data";
+import { Agent, api, date, Debug, Draft, emptySpec, Engine, engineName, query, Resource, ResourceBinding, Run, Spec, Team, useAccess, useData, useFilterState, useOperator, usePage, Version } from "./data";
 import { Avatar, Badge, Banner, Empty, Field, Go, Header, Section, Spin, useSave } from "./components";
 
-import {available, BindingSelect, EnvironmentSelect, ResourceGuidance, ResourceSelect} from "./resources";
+import {available, BindingSelect, codexModel, EngineSelect, EnvironmentSelect, ResourceGuidance, ResourceSelect} from "./resources";
 
 const release:Record<string,string>={unpublished:"未发布",published:"已发布",has_draft:"有未发布修改",archived:"已归档"};
 const moduleLabels={skills:"Skills",mcp:"MCP 服务",knowledge:"知识来源"} as const;
@@ -54,7 +54,7 @@ export function Agents({id,mode,go}:{id?:string;mode?:string;go:Go}){
 }
 
 function AgentDetail({agent:a,go}:{agent:Agent;go:Go}){
-  const {readOnly}=useAccess();
+  const {readOnly,operator}=useAccess();
   const versions=usePage<Version>(`/agents/${a.id}/versions`);
   const runs=usePage<Run>(`/agents/${a.id}/runs`);
   const teams=usePage<Team>("/teams");
@@ -75,7 +75,10 @@ function AgentDetail({agent:a,go}:{agent:Agent;go:Go}){
       <Section title="发布版本" count={versions.data?.length}>{versions.data?.length ? versions.data.map(v=><details key={v.id}>
         <summary>v{v.version_no} · {date(v.published_at)}{v.published_by&&" · "+v.published_by}{v.id===a.published_version_id?" · 当前发布":""}</summary>
         <p className="pre">{v.spec.instructions||"未填写 Prompt"}</p>
-        <div className="row-line"><Badge>{v.spec.model.ref||"默认模型"}</Badge><Badge>{v.spec.execution.target||"默认环境"}</Badge></div>
+        <div className="row-line">
+          {(operator?.protocol===2||v.spec.execution.engine==="codex")&&<Badge>{engineName(v.spec.execution.engine)}</Badge>}
+          <Badge>{v.spec.model.ref||"默认模型"}</Badge><Badge>{v.spec.execution.target||"默认环境"}</Badge>
+        </div>
         <div className="actions agent-version-actions">
         <a href={`#/agents/${a.id}/v${v.version_no}`}>查看与比较版本</a>
         {!a.archived&&!readOnly&&<button disabled={pending} onClick={async()=>{
@@ -93,6 +96,7 @@ function AgentDetail({agent:a,go}:{agent:Agent;go:Go}){
         <Authors value={a}/>
         <div className="property"><span>当前执行</span><span className={a.active_runs?"presence busy":"presence"}>{a.active_runs?`${a.active_runs} 项执行`:"空闲"}</span></div>
         {versions.data?.[0]&&<>
+          {(operator?.protocol===2||versions.data[0].spec.execution.engine==="codex")&&<div className="property"><span>执行引擎</span><span>{engineName(versions.data[0].spec.execution.engine)}</span></div>}
           <div className="property"><span>模型</span><span>{versions.data[0].spec.model.ref||"默认"}</span></div>
           <div className="property"><span>执行环境</span><span>{versions.data[0].spec.execution.target||"默认"}</span></div>
           <div className="property"><span>Skills</span><span>{versions.data[0].spec.skills?.length??0}</span></div>
@@ -108,18 +112,32 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
   const data=useData<Draft>(`/agents/${id}/draft`,!!id);
   const versions=usePage<Version>(`/agents/${id}/versions`,!!id);
   const resources=usePage<Resource>("/agent-resources");
-  const legacy=useOperator().data?.protocol===1;
-  const models=resources.data?.filter(r=>r.kind==="model")??[];
+  const operator=useOperator().data;
+  const legacy=operator?.protocol===1;
   const profiles=resources.data?.filter(r=>r.kind==="profile")??[];
   const defaultProfile=profiles.find(r=>r.default);
   const {save,pending,error}=useSave();
   const [local,setLocal]=useState<Spec|null>(null);
   const [full,setFull]=useState(false);
   const [confirm,setConfirm]=useState(false);
+  const dshProfile=useRef<string|undefined>(undefined);
   const original=data.data?.spec;
   const spec=local??original??emptySpec();
+  const codex=spec.execution.engine==="codex";
+  const choices=resources.data?.filter(r=>r.kind==="model")??[];
+  const models=codex?choices.map(codexModel):choices;
+  const selectedModel=models.find(m=>spec.model.ref?m.ref===spec.model.ref&&(!spec.model.version||m.version===spec.model.version):m.default);
+  const unavailable=codex&&(legacy||!operator?.codex_enabled);
+  const blocked=unavailable||codex&&!!resources.data&&(!selectedModel||!available(selectedModel));
   const dirty=local!==null&&JSON.stringify(local)!==JSON.stringify(original);
   const update=(part:Partial<Spec>)=>setLocal({...spec,...part});
+  function changeEngine(engine:Engine){
+    if(engine==="codex")dshProfile.current=spec.execution.profile;
+    update({execution:{...spec.execution,
+      engine:engine==="dsh"&&(!original?.execution.engine||legacy)?undefined:engine,
+      profile:engine==="codex"?undefined:dshProfile.current,
+    }});
+  }
   const published=versions.data?.[0]?.spec;
   const diffs=(Object.keys(spec) as (keyof Spec)[]).filter(k=>JSON.stringify(spec[k])!==JSON.stringify(published?.[k]));
   useEffect(()=>{
@@ -140,7 +158,7 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
     }
     if(!dirty&&data.data)return {id,revision:data.data.revision};
     const d=await save<Draft>(`/agents/${id}/draft`,"PUT",{spec,expected_revision:data.data?.revision});
-    if(d){setLocal(null);return {id,revision:d.revision};}
+    if(d){dshProfile.current=undefined;setLocal(null);return {id,revision:d.revision};}
   }
   async function commit(publish:boolean){
     const d=await saveDraft();
@@ -157,11 +175,11 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
     <Back onClick={leave}>{id?"Agent 详情":"Agents"}</Back>
     <Header title={id?"Agent 开发":"新建 Agent"} description={id?spec.identity.name:"配置职责、能力和测试环境"}>
       <Badge tone={dirty?"has_draft":"unpublished"}>{dirty?"有未保存修改":id?`草稿 r${data.data?.revision}`:"新草稿"}</Badge>
-      <button disabled={pending||!spec.identity.name.trim()} onClick={()=>void commit(false)}><Save size={15}/>保存草稿</button>
-      <button className="primary" disabled={pending||!spec.identity.name.trim()} onClick={()=>setConfirm(true)}><CloudUpload size={16}/>发布更新</button>
+      <button disabled={pending||unavailable||!spec.identity.name.trim()} onClick={()=>void commit(false)}><Save size={15}/>保存草稿</button>
+      <button className="primary" disabled={pending||blocked||!spec.identity.name.trim()} onClick={()=>setConfirm(true)}><CloudUpload size={16}/>发布更新</button>
     </Header>
     <Banner text={error||resources.error?.message}/>
-    {confirm&&<div className="notice"><b>发布配置</b><p>变更模块：{diffs.join("、")||"无配置变更"}</p><div className="actions"><button onClick={()=>setConfirm(false)}>返回</button><button className="primary" disabled={pending} onClick={()=>void commit(true)}>确认发布</button></div></div>}
+    {confirm&&<div className="notice"><b>发布配置</b><p>变更模块：{diffs.join("、")||"无配置变更"}</p><div className="actions"><button onClick={()=>setConfirm(false)}>返回</button><button className="primary" disabled={pending||blocked} onClick={()=>void commit(true)}>确认发布</button></div></div>}
     <div className="editor">
       <Section title="身份与 Prompt" action={<button onClick={()=>setFull(!full)}><Maximize2 size={14}/>{full?"关闭全屏":"全屏编辑"}</button>}>
         <Field label="名称"><input value={spec.identity.name} onChange={e=>update({identity:{...spec.identity,name:e.target.value}})}/></Field>
@@ -175,7 +193,17 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
       </Section>
       <Section title="能力配置" className="capabilities">
         <details open><summary><Cpu className="cap-icon model" size={16}/>模型设置<span>{spec.model.ref||"默认"}</span></summary>
+          {legacy&&codex&&<div className="notice">
+            <p>此草稿使用 Codex，当前 v1 启动器仅支持 DSH。切换后请核对模型和运行配置。</p>
+            <button type="button" onClick={()=>changeEngine("dsh")}>改用 DSH</button>
+          </div>}
+          {operator?.protocol===2&&<Field label="执行引擎">
+            <EngineSelect label="执行引擎" value={spec.execution.engine} enabled={!!operator.codex_enabled} change={changeEngine}/>
+            {!operator.codex_enabled?<small className={codex?"danger":""}>Codex 尚未配置，{codex?"请改用 DSH 或联系部署管理员。":"请联系部署管理员。"}</small>:
+              codex&&<small>请选择支持 Responses API 的自定义模型服务，使用部署环境或 Frigate 管理的密钥。</small>}
+          </Field>}
           <BindingSelect label="模型" empty="系统默认" resources={models} binding={spec.model} showDefault legacy={legacy} change={model=>update({model})}/>
+          {codex&&!unavailable&&resources.data&&!spec.model.ref&&!selectedModel&&<p className="danger">系统未指定默认模型，请选择支持 Codex 的模型。</p>}
           {legacy&&<Options label="模型参数" binding={spec.model} change={model=>update({model})}/>}
           {resources.data&&!models.some(available)&&<ResourceGuidance kind="models"/>}
         </details>
@@ -184,8 +212,8 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
           return <Bindings key={key} legacy={legacy} label={label} values={spec[k]??[]} change={values=>update({[k]:values})} resources={resources.data?.filter(r=>r.kind===k||k==="skills"&&r.kind==="skill")??[]}/>;
         })}
         <details open><summary><Monitor className="cap-icon environment" size={16}/>执行环境<span>{spec.execution.target||"默认"}</span></summary>
-          <ResourceSelect label="运行配置（Profile）" empty={defaultProfile?"默认 · "+defaultProfile.name:"系统默认"} legacy={legacy}
-            resources={profiles} value={spec.execution.profile??""} change={profile=>update({execution:{...spec.execution,profile}})}/>
+          {!codex&&<ResourceSelect label="运行配置（Profile）" empty={defaultProfile?"默认 · "+defaultProfile.name:"系统默认"} legacy={legacy}
+            resources={profiles} value={spec.execution.profile??""} change={profile=>update({execution:{...spec.execution,profile}})}/>}
           <EnvironmentSelect resources={resources.data??[]} legacy={legacy} target={spec.execution.target} directory={spec.execution.directory}
             change={(target,directory)=>update({execution:{...spec.execution,target,directory}})} empty="系统默认"/>
           {resources.data&&!resources.data.some(r=>r.kind==="execution"&&available(r))&&<ResourceGuidance kind="environments"/>}
@@ -198,7 +226,7 @@ function AgentEditor({id,go}:{id?:string;go:Go}){
           {legacy&&<Options label="读写策略" binding={spec.memory} change={memory=>update({memory})}/>}
         </details>
       </Section>
-      <DebugPanel key={id??"new"} agentId={id} revision={data.data?.revision} dirty={dirty} saveDraft={saveDraft}/>
+      <DebugPanel key={id??"new"} agentId={id} revision={data.data?.revision} dirty={dirty} blocked={blocked} saveDraft={saveDraft}/>
     </div>
   </>;
 }
@@ -232,13 +260,15 @@ function Bindings({label,values,change,resources,legacy}:{legacy:boolean;label:s
   </details>;
 }
 
-function DebugPanel({agentId,revision,dirty,saveDraft}:{agentId?:string;revision?:number;dirty:boolean;saveDraft:()=>Promise<{id:string;revision:number}|undefined>}){
+function DebugPanel({agentId,revision,dirty,blocked,saveDraft}:{agentId?:string;revision?:number;dirty:boolean;blocked:boolean;saveDraft:()=>Promise<{id:string;revision:number}|undefined>}){
   const {operator}=useAccess();
   const {save,pending,error}=useSave();
   const [selected,setSelected]=useState("");
   const history=usePage<Debug>(`/agents/${agentId}/debug-sessions`,!!agentId);
   const debug=history.data?.find(d=>d.id===selected)??history.data?.[0];
   const plan=debug?.plan_snapshot;
+  const engine=plan?.runtime.engine||debug?.spec_snapshot.execution.engine;
+  const unavailable=engine==="codex"&&!operator?.codex_enabled;
   const [clearing,setClearing]=useState(false);
   const runs=usePage<Run>(`/debug-sessions/${debug?.id}/runs`,!!debug&&!clearing);
   const [message,setMessage]=useState("");
@@ -255,7 +285,7 @@ function DebugPanel({agentId,revision,dirty,saveDraft}:{agentId?:string;revision
     const d=await save<Debug>(`/agents/${draft.id}/debug-sessions`,"POST",{expected_draft_revision:draft.revision});
     if(d)setSelected(d.id);
   }
-  return <Section title="对话测试" className="debug-panel" action={<button disabled={!agentId||pending} onClick={()=>void newTest()}><Plus size={14}/>新建会话</button>}>
+  return <Section title="对话测试" className="debug-panel" action={<button disabled={!agentId||pending||blocked} onClick={()=>void newTest()}><Plus size={14}/>新建会话</button>}>
     <p className="muted debug-note">调试关闭正式记忆和协作写入。启用的工具仍可能修改外部文件或服务。
       {operator?.role==="developer"&&"调试仅本人可见，需审批的工具会被拒绝。需要审批时请使用正式 Work。"}
     </p>
@@ -263,17 +293,22 @@ function DebugPanel({agentId,revision,dirty,saveDraft}:{agentId?:string;revision
     {!debug&&<div className="debug-empty">
       <MessagesSquare size={27}/>
       <strong>{agentId?"开始测试当前草稿":"保存草稿后即可测试"}</strong>
-      {agentId&&<button disabled={pending} onClick={()=>void newTest()}><Play size={14}/>开始测试</button>}
+      {agentId&&<button disabled={pending||blocked} onClick={()=>void newTest()}><Play size={14}/>开始测试</button>}
     </div>}
     {debug&&<>
-      <div className="row-line"><Badge>草稿 r{debug.draft_revision}</Badge><Badge>{plan?.environment.ref||debug.spec_snapshot.execution.target||"默认环境"}</Badge></div>
+      <div className="row-line">
+        <Badge>草稿 r{debug.draft_revision}</Badge>
+        {(operator?.protocol===2||engine==="codex")&&<Badge>{engineName(engine)}</Badge>}
+        <Badge>{plan?.environment.ref||debug.spec_snapshot.execution.target||"默认环境"}</Badge>
+      </div>
       <div className="debug-summary">
         <div>模型 · {plan?.runtime.model.id||debug.spec_snapshot.model.ref||"默认"}</div>
         {plan?.environment.directory&&<div>目录 · {plan.environment.directory}（{plan.environment.access==="write"?"读写":"只读"}）</div>}
         <div>Skills · {debug.spec_snapshot.skills?.map(r=>r.ref).join("、")||"无"}</div>
         <div>MCP · {debug.spec_snapshot.mcp?.map(r=>r.ref).join("、")||"无"}</div>
       </div>
-      {(dirty||debug.draft_revision!==revision)&&<p className="muted">配置已修改。新建会话后使用最新草稿。</p>}
+      {unavailable?<p className="danger">当前部署无法继续 Codex 会话。可将草稿改为 DSH 后新建会话。</p>:
+        (dirty||debug.draft_revision!==revision)&&<p className="muted">配置已修改。新建会话后使用最新草稿。</p>}
       {history.data&&history.data.length>1&&<Field label="历史会话"><select value={debug.id} onChange={e=>setSelected(e.target.value)}>{history.data.map(v=><option value={v.id} key={v.id}>草稿 r{v.draft_revision} · {date(v.created_at)}</option>)}</select></Field>}
       <div className="test-log" ref={log}>{runs.data?.slice().reverse().map(r=><div key={r.id}>
         {r.debug_message&&<p className="test-input pre">{r.debug_message}</p>}
@@ -285,7 +320,7 @@ function DebugPanel({agentId,revision,dirty,saveDraft}:{agentId?:string;revision
         if(await save(`/debug-sessions/${debug.id}/messages`,"POST",{content:message}))setMessage("");
       }}>
         <Field label="测试消息"><textarea rows={3} value={message} onChange={e=>setMessage(e.target.value)}/></Field>
-        <div className="row-line"><button className="primary" disabled={!message.trim()||pending||debug.closed}><Send size={15}/>发送</button>
+        <div className="row-line"><button className="primary" disabled={!message.trim()||pending||debug.closed||unavailable}><Send size={15}/>发送</button>
           <button type="button" disabled={pending} onClick={async()=>{if(!window.confirm("清除这个测试会话及其日志？"))return;
             setClearing(true);
             try{
